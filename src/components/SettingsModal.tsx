@@ -1,6 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { Check, KeyRound, RotateCcw, X } from 'lucide-react';
-import { auth, changeUserPassword, hasRealEmailAddress, mapAuthErrorToArabic } from '../firebase';
+import {
+  auth,
+  changeUserPassword,
+  hasRealEmailAddress,
+  isPasswordAuthenticatedUser,
+  isPhoneAuthenticatedUser,
+  mapAuthErrorToArabic,
+} from '../firebase';
 import {
   DEFAULT_REMINDER_TEMPLATE,
   FIELD_LIMITS,
@@ -154,7 +161,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           <div className="bg-slate-50 border border-slate-200 rounded-xl divide-y divide-slate-200 text-sm">
             <div className="flex items-center justify-between py-3 px-4">
-              <span className="text-slate-600">اسم المستخدم</span>
+              <span className="text-slate-600">
+                {isPhoneAuthenticatedUser(auth.currentUser) ? 'رقم الهاتف المسجل' : 'اسم المستخدم'}
+              </span>
               <span className="font-mono font-semibold text-slate-900" dir="ltr">
                 {username}
               </span>
@@ -164,9 +173,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <span className="font-semibold text-slate-900">{FIXED_CURRENCY_LABEL}</span>
             </div>
             <div className="flex items-center justify-between py-3 px-4">
-              <span className="text-slate-600">استعادة كلمة المرور بالبريد</span>
+              <span className="text-slate-600">طريقة الدخول والاستعادة</span>
               <span className="font-medium text-slate-900">
-                {hasRealEmailAddress(auth.currentUser) ? 'مفعّلة تلقائياً' : 'عبر لوحة Firebase (حساب قصير)'}
+                {isPhoneAuthenticatedUser(auth.currentUser)
+                  ? 'برمز تحقق SMS على الهاتف'
+                  : hasRealEmailAddress(auth.currentUser)
+                    ? 'بريد إلكتروني (استعادة تلقائية)'
+                    : 'حساب قصير (استعادة عبر Firebase)'}
               </span>
             </div>
           </div>
@@ -236,8 +249,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
 
-          {/* Change Password Section */}
-          <div className="pt-4 border-t border-slate-200 space-y-3">
+          {/* Change Password Section (only for password-authenticated accounts) */}
+          {isPasswordAuthenticatedUser(auth.currentUser) && (
+            <div className="pt-4 border-t border-slate-200 space-y-3">
             <button
               type="button"
               onClick={() => {
@@ -315,7 +329,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </button>
               </div>
             )}
-          </div>
+            </div>
+          )}
 
           <div className="pt-2 flex items-center gap-3 sticky bottom-0 bg-white pb-safe">
             <button

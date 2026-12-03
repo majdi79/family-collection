@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
@@ -7,34 +7,72 @@ import {
   Eye,
   EyeOff,
   FileText,
+  KeyRound,
   Lock,
   Mail,
   MessageCircle,
+  Phone,
+  RotateCcw,
   Smartphone,
   Trash2,
   User,
   Users,
 } from 'lucide-react';
 import {
+  auth,
   AuthActionError,
   clearRememberedUsername,
+  ConfirmationResult,
+  confirmPhoneVerificationCode,
+  ensureDefaultAdminBootstrapped,
   firebaseProjectId,
+  formatPhoneToE164,
   getRememberedUsername,
+  isValidE164Phone,
   mapAuthErrorToArabic,
   normalizeUsernameInput,
+  RecaptchaVerifier,
   registerWithUsernamePassword,
   requestPasswordResetByEmail,
+  sendPhoneVerificationCode,
   signInWithUsernamePassword,
 } from '../firebase';
 import { FIELD_LIMITS, FIELD_PATTERNS, FIXED_CURRENCY_LABEL } from '../types';
 
-type AuthMode = 'login' | 'register' | 'recovery';
+type AuthMethod = 'phone' | 'credentials';
+type CredentialsMode = 'login' | 'register' | 'recovery';
 type RecoveryTab = 'password' | 'username';
 
+const COUNTRY_CODES = [
+  { code: '+973', label: 'البحرين (+973)' },
+  { code: '+966', label: 'السعودية (+966)' },
+  { code: '+971', label: 'الإمارات (+971)' },
+  { code: '+965', label: 'الكويت (+965)' },
+  { code: '+974', label: 'قطر (+974)' },
+  { code: '+968', label: 'عُمان (+968)' },
+  { code: '+962', label: 'الأردن (+962)' },
+  { code: '+20', label: 'مصر (+20)' },
+  { code: '', label: 'دولة أخرى (أدخل +الرمز)' },
+];
+
 export const LoginView: React.FC = () => {
-  const [mode, setMode] = useState<AuthMode>('login');
+  const [authMethod, setAuthMethod] = useState<AuthMethod>('phone');
+  const [mode, setMode] = useState<CredentialsMode>('login');
   const [recoveryTab, setRecoveryTab] = useState<RecoveryTab>('password');
 
+  // Phone auth state
+  const [countryCode, setCountryCode] = useState('+973');
+  const [phoneInput, setPhoneInput] = useState('');
+  const [formattedPhone, setFormattedPhone] = useState('');
+  const [otpCode, setOtpCode] = useState('');
+  const [confirmationResult, setConfirmationResult] = useState<ConfirmationResult | null>(null);
+  const [phoneBusy, setPhoneBusy] = useState(false);
+  const [phoneError, setPhoneError] = useState<AuthActionError | null>(null);
+  const [resendCooldown, setResendCooldown] = useState(0);
+  const recaptchaContainerRef = useRef<HTMLDivElement | null>(null);
+  const recaptchaVerifierRef = useRef<RecaptchaVerifier | null>(null);
+
+  // Username/password state
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -53,6 +91,271 @@ export const LoginView: React.FC = () => {
 
   const providersConsoleUrl = `https://console.firebase.google.com/project/${firebaseProjectId}/authentication/providers`;
   const usersConsoleUrl = `https://console.firebase.google.com/project/${firebaseProjectId}/authentication/users`;
+  const settingsConsoleUrl = `https://console.firebase.google.com/project/${firebaseProjectId}/authentication/settings`;
+  const credentialsConsoleUrl = `https://console.cloud.google.com/apis/credentials?project=${firebaseProjectId}`;
+
+  // Trigger idempotent server-side initialization of the default admin account (if configured via env)
+  useEffect(() => {
+    void ensureDefaultAdminBootstrapped();
+  }, []);
+
+  const renderErrorTroubleshooting = (err: AuthActionError) => (
+    <>
+      {err.needsConsoleEnable === 'phone' && (
+        <div className="pt-2 border-t border-red-200/80 text-xs text-slate-700 space-y-1.5 leading-relaxed">
+          <p className="font-semibold text-slate-900">
+            لتفعيل الدخول برقم الهاتف (مرة واحدة فقط):
+          </p>
+          <ol className="list-decimal pr-4 space-y-1">
+            <li>افتح صفحة مزودي تسجيل الدخول في وحدة تحكم Firebase.</li>
+            <li>
+              اضغط على <strong>Add new provider</strong> ثم اختر <strong>Phone</strong>.
+            </li>
+            <li>
+              فعّل خيار <strong>Enable</strong> واضغط <strong>Save</strong>، ثم أعد المحاولة هنا.
+            </li>
+          </ol>
+          <a
+            href={providersConsoleUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 text-teal-800 font-semibold underline underline-offset-4 pt-1"
+          >
+            <span>فتح إعدادات Phone في Firebase Console</span>
+            <ExternalLink className="w-3.5 h-3.5" />
+          </a>
+        </div>
+      )}
+
+      {err.needsConsoleEnable === 'email' && (
+        <div className="pt-2 border-t border-red-200/80 text-xs text-slate-700 space-y-1.5 leading-relaxed">
+          <p className="font-semibold text-slate-900">
+            لتفعيل الدخول باسم المستخدم وكلمة المرور (مرة واحدة فقط):
+          </p>
+          <ol className="list-decimal pr-4 space-y-1">
+            <li>افتح صفحة مزودي تسجيل الدخول في وحدة تحكم Firebase.</li>
+            <li>
+              اضغط على <strong>Add new provider</strong> ثم اختر <strong>Email/Password</strong>.
+            </li>
+            <li>
+              فعّل خيار <strong>Enable</strong> واضغط <strong>Save</strong>، ثم أعد المحاولة هنا.
+            </li>
+          </ol>
+          <a
+            href={providersConsoleUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 text-teal-800 font-semibold underline underline-offset-4 pt-1"
+          >
+            <span>فتح إعدادات Authentication في Firebase Console</span>
+            <ExternalLink className="w-3.5 h-3.5" />
+          </a>
+        </div>
+      )}
+
+      {err.needsAuthorizedDomain && (
+        <div className="pt-2 border-t border-red-200/80 text-xs text-slate-700 space-y-1.5 leading-relaxed">
+          <p>
+            أضف النطاق{' '}
+            <span className="font-mono font-semibold text-slate-900" dir="ltr">
+              {window.location.hostname}
+            </span>{' '}
+            ضمن <strong>Authorized domains</strong> في Firebase:
+          </p>
+          <a
+            href={settingsConsoleUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 text-teal-800 font-semibold underline underline-offset-4"
+          >
+            <span>فتح إعدادات النطاقات المصرح بها</span>
+            <ExternalLink className="w-3.5 h-3.5" />
+          </a>
+        </div>
+      )}
+
+      {err.needsReferrerConfig && (
+        <div className="pt-2 border-t border-red-200/80 text-xs text-slate-700 space-y-1.5 leading-relaxed">
+          <p className="font-semibold text-slate-900">
+            للسماح بتسجيل الدخول من نطاق Vercel:
+          </p>
+          <ol className="list-decimal pr-4 space-y-1">
+            <li>افتح صفحة Credentials في Google Cloud Console واختر مفتاح Browser API Key.</li>
+            <li>
+              ضمن <strong>Website restrictions</strong> أضف النطاق:{' '}
+              <span className="font-mono font-semibold text-slate-900" dir="ltr">
+                https://{window.location.hostname}/*
+              </span>
+            </li>
+            <li>
+              أضف أيضاً{' '}
+              <span className="font-mono font-semibold text-slate-900" dir="ltr">
+                {window.location.hostname}
+              </span>{' '}
+              في Firebase Authorized domains.
+            </li>
+          </ol>
+          <div className="flex flex-wrap items-center gap-3 pt-1">
+            <a
+              href={credentialsConsoleUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 text-teal-800 font-semibold underline underline-offset-4"
+            >
+              <span>إعدادات API Key</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+            <a
+              href={settingsConsoleUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 text-teal-800 font-semibold underline underline-offset-4"
+            >
+              <span>النطاقات المصرح بها</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+          </div>
+        </div>
+      )}
+
+      {err.needsApiKeyConfig && (
+        <div className="pt-2 border-t border-red-200/80 text-xs text-slate-700 space-y-1 leading-relaxed">
+          <p>
+            تحقق من قيمة <span className="font-mono font-semibold" dir="ltr">VITE_FIREBASE_API_KEY</span>{' '}
+            ومتغيرات Firebase في إعدادات مشروع Vercel ثم أعد النشر (Redeploy).
+          </p>
+        </div>
+      )}
+
+      {err.needsBillingOrTestPhone && (
+        <div className="pt-2 border-t border-red-200/80 text-xs text-slate-700 space-y-1.5 leading-relaxed">
+          <p>
+            للتجربة المجانية بدون رسائل SMS مدفوعة، افتح إعدادات{' '}
+            <strong>Phone</strong> وأضف رقمك تحت{' '}
+            <strong>Phone numbers for testing</strong> مع رمز تحقق تختاره بنفسك.
+          </p>
+          <a
+            href={providersConsoleUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 text-teal-800 font-semibold underline underline-offset-4"
+          >
+            <span>فتح إعدادات Phone في Firebase Console</span>
+            <ExternalLink className="w-3.5 h-3.5" />
+          </a>
+        </div>
+      )}
+
+      {err.errorCode && (
+        <p className="text-[11px] font-mono text-red-700/80 pt-1 text-left" dir="ltr">
+          {err.errorCode}
+        </p>
+      )}
+    </>
+  );
+
+  // Cooldown timer for SMS resend
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const timer = setInterval(() => {
+      setResendCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [resendCooldown]);
+
+  // Clean up reCAPTCHA instance on unmount
+  useEffect(() => {
+    return () => {
+      if (recaptchaVerifierRef.current) {
+        try {
+          recaptchaVerifierRef.current.clear();
+        } catch {
+          // ignore cleanup error
+        }
+        recaptchaVerifierRef.current = null;
+      }
+    };
+  }, []);
+
+  const resetRecaptcha = () => {
+    if (recaptchaVerifierRef.current) {
+      try {
+        recaptchaVerifierRef.current.clear();
+      } catch {
+        // ignore clear error
+      }
+      recaptchaVerifierRef.current = null;
+    }
+    if (recaptchaContainerRef.current) {
+      recaptchaContainerRef.current.innerHTML = '';
+    }
+  };
+
+  const handleSendPhoneCode = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setPhoneError(null);
+
+    const e164 = formatPhoneToE164(countryCode, phoneInput);
+    if (!isValidE164Phone(e164)) {
+      setPhoneError({
+        message: 'يرجى إدخال رقم هاتف صحيح مع رمز الدولة (مثال: 33123456 للبحرين أو +97333123456).',
+      });
+      return;
+    }
+
+    if (!recaptchaContainerRef.current) {
+      setPhoneError({ message: 'تعذّر تهيئة التحقق الأمني. يرجى إعادة المحاولة.' });
+      return;
+    }
+
+    setPhoneBusy(true);
+    try {
+      resetRecaptcha();
+      const verifier = new RecaptchaVerifier(auth, recaptchaContainerRef.current, {
+        size: 'invisible',
+        'expired-callback': () => {
+          resetRecaptcha();
+        },
+      });
+      recaptchaVerifierRef.current = verifier;
+
+      const result = await sendPhoneVerificationCode(e164, verifier);
+      setConfirmationResult(result);
+      setFormattedPhone(e164);
+      setOtpCode('');
+      setResendCooldown(60);
+    } catch (err) {
+      resetRecaptcha();
+      setPhoneError(mapAuthErrorToArabic(err, 'phone'));
+    } finally {
+      setPhoneBusy(false);
+    }
+  };
+
+  const handleVerifyPhoneCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!confirmationResult) return;
+    setPhoneError(null);
+
+    const arabicDigits = '٠١٢٣٤٥٦٧٨٩';
+    const cleanCode = otpCode
+      .replace(/[٠-٩]/g, (d) => String(arabicDigits.indexOf(d)))
+      .replace(/\D/g, '');
+
+    if (cleanCode.length !== 6) {
+      setPhoneError({ message: 'يرجى إدخال رمز التحقق المكوّن من 6 أرقام.' });
+      return;
+    }
+
+    setPhoneBusy(true);
+    try {
+      await confirmPhoneVerificationCode(confirmationResult, cleanCode);
+    } catch (err) {
+      setPhoneError(mapAuthErrorToArabic(err, 'phone'));
+    } finally {
+      setPhoneBusy(false);
+    }
+  };
 
   const validateUsername = (val: string): string | null => {
     const cleaned = normalizeUsernameInput(val);
@@ -69,7 +372,7 @@ export const LoginView: React.FC = () => {
     return null;
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleCredentialsSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
 
@@ -99,13 +402,14 @@ export const LoginView: React.FC = () => {
         await registerWithUsernamePassword(username, password);
       }
     } catch (err) {
-      setError(mapAuthErrorToArabic(err));
+      setError(mapAuthErrorToArabic(err, 'email'));
     } finally {
       setSubmitting(false);
     }
   };
 
   const openRecovery = (initialTab: RecoveryTab = 'password') => {
+    setAuthMethod('credentials');
     setMode('recovery');
     setRecoveryTab(initialTab);
     setRecoveryError(null);
@@ -145,7 +449,7 @@ export const LoginView: React.FC = () => {
       await requestPasswordResetByEmail(cleaned);
       setRecoverySent(true);
     } catch (err) {
-      setRecoveryError(mapAuthErrorToArabic(err));
+      setRecoveryError(mapAuthErrorToArabic(err, 'email'));
     } finally {
       setRecoverySending(false);
     }
@@ -153,6 +457,13 @@ export const LoginView: React.FC = () => {
 
   const handleUseRememberedUsername = () => {
     if (!rememberedUsername) return;
+    if (rememberedUsername.startsWith('+')) {
+      setCountryCode('');
+      setPhoneInput(rememberedUsername);
+      setAuthMethod('phone');
+      setPhoneError(null);
+      return;
+    }
     setUsername(rememberedUsername);
     setMode('login');
     setError(null);
@@ -176,22 +487,222 @@ export const LoginView: React.FC = () => {
           <button
             type="button"
             onClick={() => {
-              setMode(mode === 'login' ? 'register' : 'login');
+              if (authMethod === 'phone') {
+                setAuthMethod('credentials');
+                setMode('login');
+              } else {
+                setAuthMethod('phone');
+              }
               setError(null);
-              setRecoveryError(null);
+              setPhoneError(null);
             }}
             className="text-sm font-medium text-teal-800 hover:text-teal-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            {mode === 'login' ? 'إنشاء حساب جديد' : 'تسجيل الدخول'}
+            {authMethod === 'phone' ? 'الدخول باسم المستخدم' : 'الدخول برقم الهاتف'}
           </button>
         </div>
       </header>
 
       <main className="flex-1 flex items-center">
         <div className="max-w-6xl mx-auto w-full px-4 sm:px-6 py-8 lg:py-14 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-14 items-stretch">
-          {/* Auth / Recovery Card */}
+          {/* Auth Card */}
           <div className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 flex flex-col justify-center">
-            {mode === 'recovery' ? (
+            {/* Primary Method Switcher (hidden while inside recovery sub-screen) */}
+            {!(authMethod === 'credentials' && mode === 'recovery') && (
+              <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-xl mb-6">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthMethod('phone');
+                    setPhoneError(null);
+                  }}
+                  className={`h-10 px-2 text-xs sm:text-sm font-medium rounded-lg inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                    authMethod === 'phone'
+                      ? 'bg-white text-slate-900 shadow-xs font-semibold'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Phone className="w-4 h-4 shrink-0" />
+                  <span>رقم الهاتف</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthMethod('credentials');
+                    setError(null);
+                  }}
+                  className={`h-10 px-2 text-xs sm:text-sm font-medium rounded-lg inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                    authMethod === 'credentials'
+                      ? 'bg-white text-slate-900 shadow-xs font-semibold'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <User className="w-4 h-4 shrink-0" />
+                  <span>اسم المستخدم</span>
+                </button>
+              </div>
+            )}
+
+            {/* Invisible reCAPTCHA container kept mounted for Phone Auth */}
+            <div ref={recaptchaContainerRef} />
+
+            {/* ================= PHONE AUTH FLOW ================= */}
+            {authMethod === 'phone' ? (
+              <div className="space-y-5">
+                <div>
+                  <h1 className="text-2xl font-extrabold font-display text-slate-900">
+                    {confirmationResult ? 'أدخل رمز التحقق' : 'الدخول أو التسجيل برقم الهاتف'}
+                  </h1>
+                  <p className="text-sm text-slate-500 mt-1 leading-relaxed">
+                    {confirmationResult
+                      ? `أرسلنا رسالة نصية (SMS) تحتوي على رمز من 6 أرقام إلى الرقم:`
+                      : 'أدخل رقم هاتفك لاستلام رمز تحقق عبر رسالة نصية (SMS) للدخول أو إنشاء حسابك تلقائياً.'}
+                  </p>
+                  {confirmationResult && (
+                    <p className="text-sm font-mono font-bold text-slate-900 mt-1" dir="ltr">
+                      {formattedPhone}
+                    </p>
+                  )}
+                </div>
+
+                {phoneError && (
+                  <div className="bg-red-50 border border-red-200 rounded-xl p-4 space-y-2.5 text-sm text-red-800">
+                    <div className="flex items-start gap-2.5">
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-700" />
+                      <span>{phoneError.message}</span>
+                    </div>
+                    {renderErrorTroubleshooting(phoneError)}
+                  </div>
+                )}
+
+                {!confirmationResult ? (
+                  <form onSubmit={handleSendPhoneCode} className="space-y-4">
+                    <div>
+                      <label
+                        htmlFor="phone-country"
+                        className="block text-sm font-medium text-slate-700 mb-1.5"
+                      >
+                        رمز الدولة
+                      </label>
+                      <select
+                        id="phone-country"
+                        value={countryCode}
+                        onChange={(e) => setCountryCode(e.target.value)}
+                        className="w-full h-11 px-3.5 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700"
+                      >
+                        {COUNTRY_CODES.map((c) => (
+                          <option key={c.label} value={c.code}>
+                            {c.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="auth-phone"
+                        className="block text-sm font-medium text-slate-700 mb-1.5"
+                      >
+                        رقم الهاتف
+                      </label>
+                      <div className="relative">
+                        <Phone className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          id="auth-phone"
+                          type="tel"
+                          inputMode="tel"
+                          autoComplete="tel-national"
+                          required
+                          maxLength={20}
+                          value={phoneInput}
+                          onChange={(e) => setPhoneInput(e.target.value)}
+                          placeholder={countryCode === '+973' ? '33123456' : '+97333123456'}
+                          dir="ltr"
+                          className="w-full h-11 pr-10 pl-3.5 rounded-lg border border-slate-300 text-sm font-mono tabular-nums text-left text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700"
+                        />
+                      </div>
+                      <p className="text-xs text-slate-500 mt-1">
+                        إذا كان رقمك مسجلاً مسبقاً سيتم تسجيل دخولك، وإلا سيُنشأ حساب جديد لك مباشرة.
+                      </p>
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={phoneBusy}
+                      className="w-full h-12 bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white text-sm font-semibold rounded-xl transition-colors cursor-pointer"
+                    >
+                      {phoneBusy ? 'جارٍ إرسال رمز التحقق...' : 'إرسال رمز التحقق (SMS)'}
+                    </button>
+                  </form>
+                ) : (
+                  <form onSubmit={handleVerifyPhoneCode} className="space-y-4">
+                    <div>
+                      <label
+                        htmlFor="auth-otp"
+                        className="block text-sm font-medium text-slate-700 mb-1.5"
+                      >
+                        رمز التحقق (6 أرقام)
+                      </label>
+                      <div className="relative">
+                        <KeyRound className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          id="auth-otp"
+                          type="text"
+                          inputMode="numeric"
+                          autoComplete="one-time-code"
+                          required
+                          maxLength={6}
+                          value={otpCode}
+                          onChange={(e) => setOtpCode(e.target.value)}
+                          placeholder="000000"
+                          dir="ltr"
+                          className="w-full h-12 pr-10 pl-4 rounded-lg border border-slate-300 text-lg font-mono font-bold tracking-[0.35em] text-center text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700"
+                        />
+                      </div>
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={phoneBusy}
+                      className="w-full h-12 bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white text-sm font-semibold rounded-xl transition-colors cursor-pointer"
+                    >
+                      {phoneBusy ? 'جارٍ التحقق...' : 'تأكيد الرمز والدخول'}
+                    </button>
+
+                    <div className="flex items-center justify-between gap-2 pt-1 text-xs">
+                      <button
+                        type="button"
+                        disabled={phoneBusy || resendCooldown > 0}
+                        onClick={() => void handleSendPhoneCode()}
+                        className="inline-flex items-center gap-1.5 text-teal-800 hover:text-teal-900 disabled:text-slate-400 font-medium py-2 cursor-pointer disabled:cursor-not-allowed"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>
+                          {resendCooldown > 0
+                            ? `إعادة الإرسال بعد ${resendCooldown} ثانية`
+                            : 'إعادة إرسال الرمز'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={phoneBusy}
+                        onClick={() => {
+                          setConfirmationResult(null);
+                          setOtpCode('');
+                          setPhoneError(null);
+                          resetRecaptcha();
+                        }}
+                        className="text-slate-600 hover:text-slate-900 font-medium py-2 cursor-pointer"
+                      >
+                        تغيير الرقم
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </div>
+            ) : mode === 'recovery' ? (
+              /* ================= RECOVERY FLOW ================= */
               <div className="space-y-5">
                 <button
                   type="button"
@@ -215,7 +726,6 @@ export const LoginView: React.FC = () => {
                   </p>
                 </div>
 
-                {/* Recovery Sub-Tabs */}
                 <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-xl">
                   <button
                     type="button"
@@ -253,9 +763,12 @@ export const LoginView: React.FC = () => {
                 {recoveryTab === 'password' ? (
                   <div className="space-y-4">
                     {recoveryError && (
-                      <div className="bg-red-50 border border-red-200 rounded-xl p-3.5 text-xs sm:text-sm text-red-800 flex items-start gap-2.5 leading-relaxed">
-                        <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-700" />
-                        <span>{recoveryError.message}</span>
+                      <div className="bg-red-50 border border-red-200 rounded-xl p-3.5 space-y-2.5 text-xs sm:text-sm text-red-800 leading-relaxed">
+                        <div className="flex items-start gap-2.5">
+                          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-700" />
+                          <span>{recoveryError.message}</span>
+                        </div>
+                        {renderErrorTroubleshooting(recoveryError)}
                       </div>
                     )}
 
@@ -311,9 +824,8 @@ export const LoginView: React.FC = () => {
                         هل أنشأت الحساب باسم مستخدم قصير بدون بريد إلكتروني؟
                       </p>
                       <p>
-                        بما أن اسم المستخدم القصير لا يرتبط بصندوق بريد حقيقي، يمكن لصاحب المشروع
-                        إعادة تعيين كلمة المرور أو حذف الحساب وإعادة إنشائه من قائمة المستخدمين في
-                        لوحة تحكم Firebase:
+                        يمكن لصاحب المشروع إعادة تعيين كلمة المرور أو إدارة الحساب من قائمة
+                        المستخدمين في لوحة تحكم Firebase:
                       </p>
                       <a
                         href={usersConsoleUrl}
@@ -331,7 +843,7 @@ export const LoginView: React.FC = () => {
                     {rememberedUsername ? (
                       <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
                         <p className="text-xs font-medium text-slate-600">
-                          آخر اسم مستخدم تم الدخول به على هذا الجهاز:
+                          آخر حساب تم الدخول به على هذا الجهاز:
                         </p>
                         <p
                           className="text-base font-mono font-bold text-slate-900 break-all"
@@ -345,7 +857,7 @@ export const LoginView: React.FC = () => {
                             onClick={handleUseRememberedUsername}
                             className="flex-1 h-10 px-3 bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
                           >
-                            استخدام هذا الاسم للدخول
+                            استخدام هذا الحساب للدخول
                           </button>
                           <button
                             type="button"
@@ -361,7 +873,7 @@ export const LoginView: React.FC = () => {
                     ) : (
                       <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 text-xs text-slate-600 leading-relaxed">
                         لا يوجد اسم مستخدم محفوظ مسبقاً على هذا المتصفح. إذا كنت قد سجّلت باستخدام
-                        بريدك الإلكتروني الشخصي، يمكنك الدخول بكتابته مباشرة في حقل اسم المستخدم.
+                        بريدك الإلكتروني الشخصي أو رقم هاتفك، يمكنك الدخول بهما مباشرة.
                       </div>
                     )}
 
@@ -371,12 +883,7 @@ export const LoginView: React.FC = () => {
                       </p>
                       <p>
                         حفاظاً على خصوصية الحسابات لا يتم عرض قائمة المستخدمين داخل البرنامج. يمكن
-                        للمشرف معرفة جميع أسماء المستخدمين المسجلة مباشرة من صفحة المستخدمين في
-                        Firebase (تظهر الأسماء القصيرة بصيغة{' '}
-                        <span className="font-mono text-slate-800" dir="ltr">
-                          username@familyfund.local
-                        </span>
-                        ):
+                        للمشرف معرفة الحسابات المسجلة من صفحة المستخدمين في Firebase:
                       </p>
                       <a
                         href={usersConsoleUrl}
@@ -392,48 +899,29 @@ export const LoginView: React.FC = () => {
                 )}
               </div>
             ) : (
+              /* ================= USERNAME / PASSWORD FLOW ================= */
               <>
-                <div className="mb-6">
-                  <h1 className="text-2xl font-extrabold font-display text-slate-900">
-                    {mode === 'login' ? 'تسجيل الدخول' : 'إنشاء حساب جديد'}
-                  </h1>
+                <div className="mb-5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h1 className="text-2xl font-extrabold font-display text-slate-900">
+                      {mode === 'login' ? 'تسجيل الدخول' : 'إنشاء حساب جديد'}
+                    </h1>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMode(mode === 'login' ? 'register' : 'login');
+                        setError(null);
+                      }}
+                      className="text-xs font-semibold text-teal-800 hover:underline underline-offset-4 cursor-pointer whitespace-nowrap"
+                    >
+                      {mode === 'login' ? 'حساب جديد؟' : 'لديك حساب؟'}
+                    </button>
+                  </div>
                   <p className="text-sm text-slate-500 mt-1">
                     {mode === 'login'
-                      ? 'أدخل اسم المستخدم أو البريد الإلكتروني وكلمة المرور للوصول إلى صندوق العائلة.'
-                      : 'أنشئ حساباً جديداً لحفظ اشتراكات العائلة ومزامنتها بين هاتفك والكمبيوتر.'}
+                      ? 'أدخل اسم المستخدم أو البريد الإلكتروني وكلمة المرور.'
+                      : 'أنشئ حساباً جديداً باسم مستخدم أو بريد إلكتروني وكلمة مرور.'}
                   </p>
-                </div>
-
-                {/* Mode Segmented Control */}
-                <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-xl mb-6">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMode('login');
-                      setError(null);
-                    }}
-                    className={`h-10 text-sm font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
-                      mode === 'login'
-                        ? 'bg-white text-slate-900 shadow-xs font-semibold'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    تسجيل الدخول
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMode('register');
-                      setError(null);
-                    }}
-                    className={`h-10 text-sm font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
-                      mode === 'register'
-                        ? 'bg-white text-slate-900 shadow-xs font-semibold'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    حساب جديد
-                  </button>
                 </div>
 
                 {error && (
@@ -442,37 +930,11 @@ export const LoginView: React.FC = () => {
                       <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-700" />
                       <span>{error.message}</span>
                     </div>
-                    {error.needsConsoleEnable && (
-                      <div className="pt-2 border-t border-red-200/80 text-xs text-slate-700 space-y-1.5 leading-relaxed">
-                        <p className="font-semibold text-slate-900">
-                          لتفعيل الدخول باسم المستخدم وكلمة المرور (مرة واحدة فقط):
-                        </p>
-                        <ol className="list-decimal pr-4 space-y-1">
-                          <li>افتح صفحة مزودي تسجيل الدخول في وحدة تحكم Firebase.</li>
-                          <li>
-                            اضغط على <strong>Add new provider</strong> ثم اختر{' '}
-                            <strong>Email/Password</strong>.
-                          </li>
-                          <li>
-                            فعّل خيار <strong>Enable</strong> واضغط <strong>Save</strong>، ثم أعد
-                            المحاولة هنا.
-                          </li>
-                        </ol>
-                        <a
-                          href={providersConsoleUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 text-teal-800 font-semibold underline underline-offset-4 pt-1"
-                        >
-                          <span>فتح إعدادات Authentication في Firebase Console</span>
-                          <ExternalLink className="w-3.5 h-3.5" />
-                        </a>
-                      </div>
-                    )}
+                    {renderErrorTroubleshooting(error)}
                   </div>
                 )}
 
-                <form onSubmit={handleSubmit} className="space-y-4">
+                <form onSubmit={handleCredentialsSubmit} className="space-y-4">
                   <div>
                     <label
                       htmlFor="auth-username"
@@ -497,7 +959,7 @@ export const LoginView: React.FC = () => {
                     </div>
                     <p className="text-xs text-slate-500 mt-1 leading-relaxed">
                       {mode === 'register'
-                        ? 'يُفضّل إدخال بريدك الإلكتروني الحقيقي لتتمكن من استعادة كلمة المرور تلقائياً عند نسيانها.'
+                        ? 'يُفضّل إدخال بريدك الإلكتروني الحقيقي لتتمكن من استعادة كلمة المرور تلقائياً.'
                         : 'حروف إنجليزية وأرقام أو البريد الإلكتروني المسجل.'}
                     </p>
                   </div>
@@ -598,8 +1060,8 @@ export const LoginView: React.FC = () => {
                 تابع اشتراكات العائلة الشهرية وأرسل التقارير والتذكيرات عبر واتساب
               </h2>
               <p className="text-base text-slate-600 leading-relaxed max-w-xl">
-                سجّل دخولك بنفس اسم المستخدم وكلمة المرور من هاتفك أو جهاز الكمبيوتر لتبقى جميع
-                الدفعات والتقارير محدثة ومحفوظة بخصوصية تامة.
+                سجّل دخولك برقم هاتفك (برمز تحقق SMS) أو باسم المستخدم وكلمة المرور من هاتفك أو
+                جهاز الكمبيوتر لتبقى جميع الدفعات والتقارير محدثة ومحفوظة بخصوصية تامة.
               </p>
             </div>
 

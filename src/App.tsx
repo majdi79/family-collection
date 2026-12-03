@@ -24,7 +24,7 @@ import {
   deleteMemberAndPayments,
   ensureUserFund,
   extractDisplayUsername,
-  isPasswordAuthenticatedUser,
+  isAllowedAuthUser,
   recordReminderSent,
   saveMonthlyPayment,
   saveRememberedUsername,
@@ -93,10 +93,10 @@ export default function App() {
     return () => clearTimeout(t);
   }, [toast]);
 
-  // Listen to Firebase Auth state (only username/password sessions; sign out legacy Google sessions)
+  // Listen to Firebase Auth state (phone or username/password sessions; sign out legacy Google sessions)
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (firebaseUser) => {
-      if (firebaseUser && !isPasswordAuthenticatedUser(firebaseUser)) {
+      if (firebaseUser && !isAllowedAuthUser(firebaseUser)) {
         void signOutUser();
         setUser(null);
         setAuthReady(true);

@@ -1,11 +1,18 @@
 import { initializeApp } from 'firebase/app';
 import {
+  browserLocalPersistence,
+  browserSessionPersistence,
+  ConfirmationResult,
   createUserWithEmailAndPassword,
   EmailAuthProvider,
   getAuth,
+  inMemoryPersistence,
   reauthenticateWithCredential,
+  RecaptchaVerifier,
   sendPasswordResetEmail,
+  setPersistence,
   signInWithEmailAndPassword,
+  signInWithPhoneNumber,
   signOut,
   updatePassword,
   User,
@@ -27,7 +34,7 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import firebaseConfig from '../firebase-applet-config.json';
+import defaultFirebaseConfig from '../firebase-applet-config.json';
 import {
   DEFAULT_REMINDER_TEMPLATE,
   FamilyMember,
@@ -46,12 +53,72 @@ import {
   normalizePhoneInput,
 } from './utils/format';
 
-const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+function readEnvValue(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function resolveFirebaseRuntimeConfig() {
+  const env = import.meta.env;
+  const envProjectId = readEnvValue(env.VITE_FIREBASE_PROJECT_ID);
+  const projectId = envProjectId || defaultFirebaseConfig.projectId;
+  const isCustomProject = Boolean(envProjectId && envProjectId !== defaultFirebaseConfig.projectId);
+
+  const envDatabaseId = readEnvValue(env.VITE_FIREBASE_DATABASE_ID);
+  let resolvedDatabaseId: string | undefined;
+  if (envDatabaseId) {
+    resolvedDatabaseId = envDatabaseId === '(default)' ? undefined : envDatabaseId;
+  } else if (isCustomProject) {
+    resolvedDatabaseId = undefined;
+  } else {
+    resolvedDatabaseId =
+      defaultFirebaseConfig.firestoreDatabaseId &&
+      defaultFirebaseConfig.firestoreDatabaseId !== '(default)'
+        ? defaultFirebaseConfig.firestoreDatabaseId
+        : undefined;
+  }
+
+  return {
+    sdkConfig: {
+      apiKey: readEnvValue(env.VITE_FIREBASE_API_KEY) || defaultFirebaseConfig.apiKey,
+      authDomain: readEnvValue(env.VITE_FIREBASE_AUTH_DOMAIN) || defaultFirebaseConfig.authDomain,
+      projectId,
+      storageBucket:
+        readEnvValue(env.VITE_FIREBASE_STORAGE_BUCKET) || defaultFirebaseConfig.storageBucket,
+      messagingSenderId:
+        readEnvValue(env.VITE_FIREBASE_MESSAGING_SENDER_ID) ||
+        defaultFirebaseConfig.messagingSenderId,
+      appId: readEnvValue(env.VITE_FIREBASE_APP_ID) || defaultFirebaseConfig.appId,
+    },
+    firestoreDatabaseId: resolvedDatabaseId,
+  };
+}
+
+const runtimeConfig = resolveFirebaseRuntimeConfig();
+const app = initializeApp(runtimeConfig.sdkConfig);
+export const db = runtimeConfig.firestoreDatabaseId
+  ? getFirestore(app, runtimeConfig.firestoreDatabaseId)
+  : getFirestore(app);
 export const auth = getAuth(app);
 auth.languageCode = 'ar';
-export const firebaseProjectId = firebaseConfig.projectId;
-export const firestoreDatabaseId = firebaseConfig.firestoreDatabaseId;
+export const firebaseProjectId = runtimeConfig.sdkConfig.projectId;
+export const firestoreDatabaseId = runtimeConfig.firestoreDatabaseId ?? '(default)';
+
+// Ensure reliable session persistence across standard and privacy-restricted browsers
+void (async () => {
+  try {
+    await setPersistence(auth, browserLocalPersistence);
+  } catch {
+    try {
+      await setPersistence(auth, browserSessionPersistence);
+    } catch {
+      try {
+        await setPersistence(auth, inMemoryPersistence);
+      } catch {
+        // Persistence unavailable in current context
+      }
+    }
+  }
+})();
 
 const SYNTHETIC_EMAIL_DOMAIN = '@familyfund.local';
 const LAST_USERNAME_STORAGE_KEY = 'family_fund_last_username';
@@ -135,6 +202,7 @@ export function usernameToAuthEmail(usernameOrEmail: string): string {
 }
 
 export function extractDisplayUsername(user: User | null): string {
+  if (user?.phoneNumber) return user.phoneNumber;
   const email = user?.email || '';
   if (!email) return 'مستخدم';
   if (email.endsWith(SYNTHETIC_EMAIL_DOMAIN)) {
@@ -146,6 +214,44 @@ export function extractDisplayUsername(user: User | null): string {
 export function isPasswordAuthenticatedUser(user: User | null): boolean {
   if (!user) return false;
   return user.providerData.some((p) => p.providerId === 'password');
+}
+
+export function isPhoneAuthenticatedUser(user: User | null): boolean {
+  if (!user) return false;
+  return user.providerData.some((p) => p.providerId === 'phone');
+}
+
+export function isAllowedAuthUser(user: User | null): boolean {
+  return isPasswordAuthenticatedUser(user) || isPhoneAuthenticatedUser(user);
+}
+
+/**
+ * Formats a user-entered phone number + country code into E.164 format (e.g. +97333123456).
+ */
+export function formatPhoneToE164(countryCode: string, localOrFullNumber: string): string {
+  const arabicDigits = '٠١٢٣٤٥٦٧٨٩';
+  const toAscii = (str: string) =>
+    str.replace(/[٠-٩]/g, (d) => String(arabicDigits.indexOf(d)));
+
+  const raw = toAscii(localOrFullNumber).replace(/[\s\-()]/g, '');
+  if (!raw) return '';
+
+  if (raw.startsWith('+')) {
+    return `+${raw.slice(1).replace(/\D/g, '')}`;
+  }
+  if (raw.startsWith('00')) {
+    return `+${raw.slice(2).replace(/\D/g, '')}`;
+  }
+
+  const digits = raw.replace(/\D/g, '').replace(/^0+/, '');
+  const codeDigits = toAscii(countryCode).replace(/\D/g, '');
+  if (!digits) return '';
+  if (!codeDigits) return `+${digits}`;
+  return `+${codeDigits}${digits}`;
+}
+
+export function isValidE164Phone(phone: string): boolean {
+  return /^\+[1-9]\d{7,14}$/.test(phone);
 }
 
 export function hasRealEmailAddress(user: User | null): boolean {
@@ -180,28 +286,180 @@ export function clearRememberedUsername(): void {
   }
 }
 
-export interface AuthActionError {
-  message: string;
-  needsConsoleEnable?: boolean;
+export interface BootstrapAdminClientResult {
+  configured: boolean;
+  initialized: boolean;
+  status: string;
+  errorCode?: string;
 }
 
-export function mapAuthErrorToArabic(error: unknown): AuthActionError {
+let cachedBootstrapResult: BootstrapAdminClientResult | null = null;
+let inFlightBootstrap: Promise<BootstrapAdminClientResult | null> | null = null;
+
+/**
+ * Calls the server-side idempotent bootstrap endpoint so that the initial default
+ * administrator account (configured via server-only environment variables) exists
+ * in Firebase Auth in production deployments such as Vercel.
+ * Never throws or blocks normal user login if the endpoint is unavailable.
+ */
+export function ensureDefaultAdminBootstrapped(): Promise<BootstrapAdminClientResult | null> {
+  if (
+    cachedBootstrapResult &&
+    (cachedBootstrapResult.initialized || !cachedBootstrapResult.configured)
+  ) {
+    return Promise.resolve(cachedBootstrapResult);
+  }
+  if (inFlightBootstrap) {
+    return inFlightBootstrap;
+  }
+
+  inFlightBootstrap = (async () => {
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 5000);
+    try {
+      const response = await fetch('/api/auth/bootstrap-admin', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        return null;
+      }
+      const data = (await response.json()) as BootstrapAdminClientResult;
+      if (data && typeof data.status === 'string') {
+        if (data.initialized || !data.configured) {
+          cachedBootstrapResult = data;
+        }
+        return data;
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      window.clearTimeout(timeoutId);
+      inFlightBootstrap = null;
+    }
+  })();
+
+  return inFlightBootstrap;
+}
+
+export interface AuthActionError {
+  message: string;
+  needsConsoleEnable?: 'email' | 'phone';
+  needsAuthorizedDomain?: boolean;
+  needsReferrerConfig?: boolean;
+  needsApiKeyConfig?: boolean;
+  needsBillingOrTestPhone?: boolean;
+  errorCode?: string;
+}
+
+export function mapAuthErrorToArabic(
+  error: unknown,
+  context: 'email' | 'phone' = 'email'
+): AuthActionError {
   const code =
     typeof error === 'object' && error !== null && 'code' in error
       ? String((error as { code?: unknown }).code)
       : '';
+  const rawMessage =
+    typeof error === 'object' && error !== null && 'message' in error
+      ? String((error as { message?: unknown }).message)
+      : '';
+
+  if (
+    code.startsWith('auth/requests-from-referer-') ||
+    rawMessage.includes('API_KEY_HTTP_REFERRER_BLOCKED') ||
+    rawMessage.includes('requests-from-referer')
+  ) {
+    return {
+      message:
+        'مفتاح Firebase API مقيد بنطاقات محددة ولا يسمح حالياً بتسجيل الدخول من هذا النطاق.',
+      needsReferrerConfig: true,
+      errorCode: code || 'API_KEY_HTTP_REFERRER_BLOCKED',
+    };
+  }
+
+  if (
+    code === 'auth/api-key-not-valid' ||
+    code === 'auth/invalid-api-key' ||
+    code.startsWith('auth/api-key-not-valid') ||
+    rawMessage.includes('API_KEY_INVALID')
+  ) {
+    return {
+      message:
+        'مفتاح Firebase API غير صالح أو غير مضبوط بشكل صحيح في متغيرات البيئة (Vercel).',
+      needsApiKeyConfig: true,
+      errorCode: code || 'auth/invalid-api-key',
+    };
+  }
 
   switch (code) {
     case 'auth/operation-not-allowed':
+    case 'auth/configuration-not-found':
+      return context === 'phone'
+        ? {
+            message: 'مزود الدخول برقم الهاتف (Phone) غير مفعّل بعد في لوحة تحكم Firebase.',
+            needsConsoleEnable: 'phone',
+            errorCode: code,
+          }
+        : {
+            message: 'مزود الدخول بالبريد/كلمة المرور غير مفعّل بعد في لوحة تحكم Firebase.',
+            needsConsoleEnable: 'email',
+            errorCode: code,
+          };
+    case 'auth/unauthorized-domain':
+    case 'auth/app-not-authorized':
       return {
-        message: 'مزود الدخول بالبريد/كلمة المرور غير مفعّل بعد في لوحة تحكم Firebase.',
-        needsConsoleEnable: true,
+        message: 'نطاق هذا التطبيق غير مضاف ضمن النطاقات المصرح بها (Authorized domains) في Firebase.',
+        needsAuthorizedDomain: true,
+        errorCode: code,
+      };
+    case 'auth/billing-not-enabled':
+      return {
+        message:
+          'إرسال رسائل SMS الحقيقية يتطلب تفعيل خطة الدفع (Blaze) في Firebase، أو يمكنك إضافة رقم هاتف اختبار مجاني من إعدادات Phone في لوحة تحكم Firebase.',
+        needsBillingOrTestPhone: true,
+        errorCode: code,
+      };
+    case 'auth/invalid-phone-number':
+      return {
+        message: 'رقم الهاتف غير صحيح. تأكد من اختيار رمز الدولة الصحيح وإدخال الرقم بدون أخطاء.',
+      };
+    case 'auth/missing-phone-number':
+      return {
+        message: 'يرجى إدخال رقم الهاتف أولاً.',
+      };
+    case 'auth/invalid-verification-code':
+      return {
+        message: 'رمز التحقق غير صحيح. يرجى التحقق من الأرقام الستة المرسلة في الرسالة النصية.',
+      };
+    case 'auth/code-expired':
+      return {
+        message: 'انتهت صلاحية رمز التحقق. يرجى طلب رمز جديد.',
+      };
+    case 'auth/captcha-check-failed':
+      return {
+        message: 'تعذّر إكمال التحقق الأمني (reCAPTCHA). يرجى التأكد من إضافة النطاق المصرح به والمحاولة مرة أخرى.',
+        needsAuthorizedDomain: true,
+        errorCode: code,
+      };
+    case 'auth/quota-exceeded':
+      return {
+        message: 'تم تجاوز الحد المسموح لرسائل التحقق النصية حالياً. يرجى المحاولة لاحقاً.',
       };
     case 'auth/invalid-credential':
     case 'auth/wrong-password':
     case 'auth/user-not-found':
       return {
         message: 'اسم المستخدم أو كلمة المرور غير صحيحة.',
+      };
+    case 'auth/user-disabled':
+      return {
+        message: 'تم تعطيل هذا الحساب. يرجى مراجعة مشرف النظام في لوحة تحكم Firebase.',
+        errorCode: code,
       };
     case 'auth/email-already-in-use':
       return {
@@ -221,19 +479,42 @@ export function mapAuthErrorToArabic(error: unknown): AuthActionError {
       };
     case 'auth/network-request-failed':
       return {
-        message: 'تعذّر الاتصال بالإنترنت. يرجى التحقق من الشبكة والمحاولة مرة أخرى.',
+        message: 'تعذّر الاتصال بخدمة المصادقة. يرجى التحقق من اتصال الإنترنت أو إعدادات النطاق ثم المحاولة مجدداً.',
+        errorCode: code,
       };
     default:
       return {
         message: 'تعذّر إتمام العملية. يرجى التحقق من البيانات والمحاولة مرة أخرى.',
+        errorCode: code || undefined,
       };
   }
 }
+
+export async function sendPhoneVerificationCode(
+  e164Phone: string,
+  recaptchaVerifier: RecaptchaVerifier
+): Promise<ConfirmationResult> {
+  return signInWithPhoneNumber(auth, e164Phone, recaptchaVerifier);
+}
+
+export async function confirmPhoneVerificationCode(
+  confirmationResult: ConfirmationResult,
+  code: string
+): Promise<User> {
+  const credential = await confirmationResult.confirm(code);
+  saveRememberedUsername(extractDisplayUsername(credential.user));
+  return credential.user;
+}
+
+export { RecaptchaVerifier };
+export type { ConfirmationResult };
 
 export async function signInWithUsernamePassword(
   username: string,
   password: string
 ): Promise<User> {
+  // Ensure any server-configured default admin account is initialized before signing in
+  await ensureDefaultAdminBootstrapped();
   const authEmail = usernameToAuthEmail(username);
   const credential = await signInWithEmailAndPassword(auth, authEmail, password);
   saveRememberedUsername(extractDisplayUsername(credential.user));
