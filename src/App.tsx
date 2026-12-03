@@ -27,6 +27,7 @@ import {
   isPasswordAuthenticatedUser,
   recordReminderSent,
   saveMonthlyPayment,
+  saveRememberedUsername,
   seedSampleFamilyData,
   signOutUser,
   subscribeMembers,
@@ -103,6 +104,9 @@ export default function App() {
         return;
       }
 
+      if (firebaseUser) {
+        saveRememberedUsername(extractDisplayUsername(firebaseUser));
+      }
       setUser(firebaseUser);
       setAuthReady(true);
       if (!firebaseUser) {

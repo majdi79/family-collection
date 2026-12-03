@@ -4,6 +4,7 @@ import {
   EmailAuthProvider,
   getAuth,
   reauthenticateWithCredential,
+  sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signOut,
   updatePassword,
@@ -48,10 +49,12 @@ import {
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
+auth.languageCode = 'ar';
 export const firebaseProjectId = firebaseConfig.projectId;
 export const firestoreDatabaseId = firebaseConfig.firestoreDatabaseId;
 
 const SYNTHETIC_EMAIL_DOMAIN = '@familyfund.local';
+const LAST_USERNAME_STORAGE_KEY = 'family_fund_last_username';
 
 export enum OperationType {
   CREATE = 'create',
@@ -145,6 +148,38 @@ export function isPasswordAuthenticatedUser(user: User | null): boolean {
   return user.providerData.some((p) => p.providerId === 'password');
 }
 
+export function hasRealEmailAddress(user: User | null): boolean {
+  const email = user?.email || '';
+  return email.includes('@') && !email.endsWith(SYNTHETIC_EMAIL_DOMAIN);
+}
+
+export function getRememberedUsername(): string | null {
+  try {
+    const val = window.localStorage.getItem(LAST_USERNAME_STORAGE_KEY);
+    return val && val.trim() ? val.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveRememberedUsername(username: string): void {
+  const cleaned = normalizeUsernameInput(username);
+  if (!cleaned) return;
+  try {
+    window.localStorage.setItem(LAST_USERNAME_STORAGE_KEY, cleaned);
+  } catch {
+    // Ignore storage quota/privacy mode errors
+  }
+}
+
+export function clearRememberedUsername(): void {
+  try {
+    window.localStorage.removeItem(LAST_USERNAME_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export interface AuthActionError {
   message: string;
   needsConsoleEnable?: boolean;
@@ -201,6 +236,7 @@ export async function signInWithUsernamePassword(
 ): Promise<User> {
   const authEmail = usernameToAuthEmail(username);
   const credential = await signInWithEmailAndPassword(auth, authEmail, password);
+  saveRememberedUsername(extractDisplayUsername(credential.user));
   return credential.user;
 }
 
@@ -210,7 +246,31 @@ export async function registerWithUsernamePassword(
 ): Promise<User> {
   const authEmail = usernameToAuthEmail(username);
   const credential = await createUserWithEmailAndPassword(auth, authEmail, password);
+  saveRememberedUsername(extractDisplayUsername(credential.user));
   return credential.user;
+}
+
+/**
+ * Sends a Firebase password reset email to a real registered email address.
+ * Silently swallows auth/user-not-found to prevent account enumeration.
+ */
+export async function requestPasswordResetByEmail(email: string): Promise<void> {
+  const cleaned = normalizeUsernameInput(email);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleaned) || cleaned.endsWith(SYNTHETIC_EMAIL_DOMAIN)) {
+    throw Object.assign(new Error('invalid-email'), { code: 'auth/invalid-email' });
+  }
+  try {
+    await sendPasswordResetEmail(auth, cleaned);
+  } catch (error) {
+    const code =
+      typeof error === 'object' && error !== null && 'code' in error
+        ? String((error as { code?: unknown }).code)
+        : '';
+    if (code === 'auth/user-not-found') {
+      return;
+    }
+    throw error;
+  }
 }
 
 export async function changeUserPassword(

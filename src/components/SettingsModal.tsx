@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Check, KeyRound, RotateCcw, X } from 'lucide-react';
-import { changeUserPassword, mapAuthErrorToArabic } from '../firebase';
+import { auth, changeUserPassword, hasRealEmailAddress, mapAuthErrorToArabic } from '../firebase';
 import {
   DEFAULT_REMINDER_TEMPLATE,
   FIELD_LIMITS,
@@ -162,6 +162,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="flex items-center justify-between py-3 px-4">
               <span className="text-slate-600">العملة المعتمدة</span>
               <span className="font-semibold text-slate-900">{FIXED_CURRENCY_LABEL}</span>
+            </div>
+            <div className="flex items-center justify-between py-3 px-4">
+              <span className="text-slate-600">استعادة كلمة المرور بالبريد</span>
+              <span className="font-medium text-slate-900">
+                {hasRealEmailAddress(auth.currentUser) ? 'مفعّلة تلقائياً' : 'عبر لوحة Firebase (حساب قصير)'}
+              </span>
             </div>
           </div>
 
