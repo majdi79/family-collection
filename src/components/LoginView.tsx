@@ -24,7 +24,6 @@ import {
   clearRememberedUsername,
   ConfirmationResult,
   confirmPhoneVerificationCode,
-  ensureDefaultAdminBootstrapped,
   firebaseProjectId,
   formatPhoneToE164,
   getRememberedUsername,
@@ -92,167 +91,6 @@ export const LoginView: React.FC = () => {
   const providersConsoleUrl = `https://console.firebase.google.com/project/${firebaseProjectId}/authentication/providers`;
   const usersConsoleUrl = `https://console.firebase.google.com/project/${firebaseProjectId}/authentication/users`;
   const settingsConsoleUrl = `https://console.firebase.google.com/project/${firebaseProjectId}/authentication/settings`;
-  const credentialsConsoleUrl = `https://console.cloud.google.com/apis/credentials?project=${firebaseProjectId}`;
-
-  // Trigger idempotent server-side initialization of the default admin account (if configured via env)
-  useEffect(() => {
-    void ensureDefaultAdminBootstrapped();
-  }, []);
-
-  const renderErrorTroubleshooting = (err: AuthActionError) => (
-    <>
-      {err.needsConsoleEnable === 'phone' && (
-        <div className="pt-2 border-t border-red-200/80 text-xs text-slate-700 space-y-1.5 leading-relaxed">
-          <p className="font-semibold text-slate-900">
-            لتفعيل الدخول برقم الهاتف (مرة واحدة فقط):
-          </p>
-          <ol className="list-decimal pr-4 space-y-1">
-            <li>افتح صفحة مزودي تسجيل الدخول في وحدة تحكم Firebase.</li>
-            <li>
-              اضغط على <strong>Add new provider</strong> ثم اختر <strong>Phone</strong>.
-            </li>
-            <li>
-              فعّل خيار <strong>Enable</strong> واضغط <strong>Save</strong>، ثم أعد المحاولة هنا.
-            </li>
-          </ol>
-          <a
-            href={providersConsoleUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 text-teal-800 font-semibold underline underline-offset-4 pt-1"
-          >
-            <span>فتح إعدادات Phone في Firebase Console</span>
-            <ExternalLink className="w-3.5 h-3.5" />
-          </a>
-        </div>
-      )}
-
-      {err.needsConsoleEnable === 'email' && (
-        <div className="pt-2 border-t border-red-200/80 text-xs text-slate-700 space-y-1.5 leading-relaxed">
-          <p className="font-semibold text-slate-900">
-            لتفعيل الدخول باسم المستخدم وكلمة المرور (مرة واحدة فقط):
-          </p>
-          <ol className="list-decimal pr-4 space-y-1">
-            <li>افتح صفحة مزودي تسجيل الدخول في وحدة تحكم Firebase.</li>
-            <li>
-              اضغط على <strong>Add new provider</strong> ثم اختر <strong>Email/Password</strong>.
-            </li>
-            <li>
-              فعّل خيار <strong>Enable</strong> واضغط <strong>Save</strong>، ثم أعد المحاولة هنا.
-            </li>
-          </ol>
-          <a
-            href={providersConsoleUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 text-teal-800 font-semibold underline underline-offset-4 pt-1"
-          >
-            <span>فتح إعدادات Authentication في Firebase Console</span>
-            <ExternalLink className="w-3.5 h-3.5" />
-          </a>
-        </div>
-      )}
-
-      {err.needsAuthorizedDomain && (
-        <div className="pt-2 border-t border-red-200/80 text-xs text-slate-700 space-y-1.5 leading-relaxed">
-          <p>
-            أضف النطاق{' '}
-            <span className="font-mono font-semibold text-slate-900" dir="ltr">
-              {window.location.hostname}
-            </span>{' '}
-            ضمن <strong>Authorized domains</strong> في Firebase:
-          </p>
-          <a
-            href={settingsConsoleUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 text-teal-800 font-semibold underline underline-offset-4"
-          >
-            <span>فتح إعدادات النطاقات المصرح بها</span>
-            <ExternalLink className="w-3.5 h-3.5" />
-          </a>
-        </div>
-      )}
-
-      {err.needsReferrerConfig && (
-        <div className="pt-2 border-t border-red-200/80 text-xs text-slate-700 space-y-1.5 leading-relaxed">
-          <p className="font-semibold text-slate-900">
-            للسماح بتسجيل الدخول من نطاق Vercel:
-          </p>
-          <ol className="list-decimal pr-4 space-y-1">
-            <li>افتح صفحة Credentials في Google Cloud Console واختر مفتاح Browser API Key.</li>
-            <li>
-              ضمن <strong>Website restrictions</strong> أضف النطاق:{' '}
-              <span className="font-mono font-semibold text-slate-900" dir="ltr">
-                https://{window.location.hostname}/*
-              </span>
-            </li>
-            <li>
-              أضف أيضاً{' '}
-              <span className="font-mono font-semibold text-slate-900" dir="ltr">
-                {window.location.hostname}
-              </span>{' '}
-              في Firebase Authorized domains.
-            </li>
-          </ol>
-          <div className="flex flex-wrap items-center gap-3 pt-1">
-            <a
-              href={credentialsConsoleUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 text-teal-800 font-semibold underline underline-offset-4"
-            >
-              <span>إعدادات API Key</span>
-              <ExternalLink className="w-3.5 h-3.5" />
-            </a>
-            <a
-              href={settingsConsoleUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 text-teal-800 font-semibold underline underline-offset-4"
-            >
-              <span>النطاقات المصرح بها</span>
-              <ExternalLink className="w-3.5 h-3.5" />
-            </a>
-          </div>
-        </div>
-      )}
-
-      {err.needsApiKeyConfig && (
-        <div className="pt-2 border-t border-red-200/80 text-xs text-slate-700 space-y-1 leading-relaxed">
-          <p>
-            تحقق من قيمة <span className="font-mono font-semibold" dir="ltr">VITE_FIREBASE_API_KEY</span>{' '}
-            ومتغيرات Firebase في إعدادات مشروع Vercel ثم أعد النشر (Redeploy).
-          </p>
-        </div>
-      )}
-
-      {err.needsBillingOrTestPhone && (
-        <div className="pt-2 border-t border-red-200/80 text-xs text-slate-700 space-y-1.5 leading-relaxed">
-          <p>
-            للتجربة المجانية بدون رسائل SMS مدفوعة، افتح إعدادات{' '}
-            <strong>Phone</strong> وأضف رقمك تحت{' '}
-            <strong>Phone numbers for testing</strong> مع رمز تحقق تختاره بنفسك.
-          </p>
-          <a
-            href={providersConsoleUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 text-teal-800 font-semibold underline underline-offset-4"
-          >
-            <span>فتح إعدادات Phone في Firebase Console</span>
-            <ExternalLink className="w-3.5 h-3.5" />
-          </a>
-        </div>
-      )}
-
-      {err.errorCode && (
-        <p className="text-[11px] font-mono text-red-700/80 pt-1 text-left" dir="ltr">
-          {err.errorCode}
-        </p>
-      )}
-    </>
-  );
 
   // Cooldown timer for SMS resend
   useEffect(() => {
@@ -571,7 +409,74 @@ export const LoginView: React.FC = () => {
                       <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-700" />
                       <span>{phoneError.message}</span>
                     </div>
-                    {renderErrorTroubleshooting(phoneError)}
+
+                    {phoneError.needsConsoleEnable === 'phone' && (
+                      <div className="pt-2 border-t border-red-200/80 text-xs text-slate-700 space-y-1.5 leading-relaxed">
+                        <p className="font-semibold text-slate-900">
+                          لتفعيل الدخول برقم الهاتف (مرة واحدة فقط):
+                        </p>
+                        <ol className="list-decimal pr-4 space-y-1">
+                          <li>افتح صفحة مزودي تسجيل الدخول في وحدة تحكم Firebase.</li>
+                          <li>
+                            اضغط على <strong>Add new provider</strong> ثم اختر{' '}
+                            <strong>Phone</strong>.
+                          </li>
+                          <li>
+                            فعّل خيار <strong>Enable</strong> واضغط <strong>Save</strong>، ثم أعد
+                            المحاولة هنا.
+                          </li>
+                        </ol>
+                        <a
+                          href={providersConsoleUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 text-teal-800 font-semibold underline underline-offset-4 pt-1"
+                        >
+                          <span>فتح إعدادات Phone في Firebase Console</span>
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                      </div>
+                    )}
+
+                    {phoneError.needsAuthorizedDomain && (
+                      <div className="pt-2 border-t border-red-200/80 text-xs text-slate-700 space-y-1.5 leading-relaxed">
+                        <p>
+                          أضف النطاق{' '}
+                          <span className="font-mono font-semibold text-slate-900" dir="ltr">
+                            {window.location.hostname}
+                          </span>{' '}
+                          ضمن <strong>Authorized domains</strong> في Firebase:
+                        </p>
+                        <a
+                          href={settingsConsoleUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 text-teal-800 font-semibold underline underline-offset-4"
+                        >
+                          <span>فتح إعدادات النطاقات المصرح بها</span>
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                      </div>
+                    )}
+
+                    {phoneError.needsBillingOrTestPhone && (
+                      <div className="pt-2 border-t border-red-200/80 text-xs text-slate-700 space-y-1.5 leading-relaxed">
+                        <p>
+                          للتجربة المجانية بدون رسائل SMS مدفوعة، افتح إعدادات{' '}
+                          <strong>Phone</strong> وأضف رقمك تحت{' '}
+                          <strong>Phone numbers for testing</strong> مع رمز تحقق تختاره بنفسك.
+                        </p>
+                        <a
+                          href={providersConsoleUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 text-teal-800 font-semibold underline underline-offset-4"
+                        >
+                          <span>فتح إعدادات Phone في Firebase Console</span>
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -763,12 +668,9 @@ export const LoginView: React.FC = () => {
                 {recoveryTab === 'password' ? (
                   <div className="space-y-4">
                     {recoveryError && (
-                      <div className="bg-red-50 border border-red-200 rounded-xl p-3.5 space-y-2.5 text-xs sm:text-sm text-red-800 leading-relaxed">
-                        <div className="flex items-start gap-2.5">
-                          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-700" />
-                          <span>{recoveryError.message}</span>
-                        </div>
-                        {renderErrorTroubleshooting(recoveryError)}
+                      <div className="bg-red-50 border border-red-200 rounded-xl p-3.5 text-xs sm:text-sm text-red-800 flex items-start gap-2.5 leading-relaxed">
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-700" />
+                        <span>{recoveryError.message}</span>
                       </div>
                     )}
 
@@ -930,7 +832,33 @@ export const LoginView: React.FC = () => {
                       <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-700" />
                       <span>{error.message}</span>
                     </div>
-                    {renderErrorTroubleshooting(error)}
+                    {error.needsConsoleEnable === 'email' && (
+                      <div className="pt-2 border-t border-red-200/80 text-xs text-slate-700 space-y-1.5 leading-relaxed">
+                        <p className="font-semibold text-slate-900">
+                          لتفعيل الدخول باسم المستخدم وكلمة المرور (مرة واحدة فقط):
+                        </p>
+                        <ol className="list-decimal pr-4 space-y-1">
+                          <li>افتح صفحة مزودي تسجيل الدخول في وحدة تحكم Firebase.</li>
+                          <li>
+                            اضغط على <strong>Add new provider</strong> ثم اختر{' '}
+                            <strong>Email/Password</strong>.
+                          </li>
+                          <li>
+                            فعّل خيار <strong>Enable</strong> واضغط <strong>Save</strong>، ثم أعد
+                            المحاولة هنا.
+                          </li>
+                        </ol>
+                        <a
+                          href={providersConsoleUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 text-teal-800 font-semibold underline underline-offset-4 pt-1"
+                        >
+                          <span>فتح إعدادات Authentication في Firebase Console</span>
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                      </div>
+                    )}
                   </div>
                 )}
 
