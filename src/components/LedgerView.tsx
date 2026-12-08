@@ -7,7 +7,6 @@ import {
   FileText,
   MessageCircle,
   Search,
-  Sparkles,
   UserPlus,
 } from 'lucide-react';
 import { FamilyMember, MonthlyPayment, PaymentStatus, UserFund } from '../types';
@@ -36,7 +35,9 @@ interface LedgerViewProps {
   onOpenMemberStatement: (member: FamilyMember) => void;
   onOpenAddMember: () => void;
   onLogReminder: (entry: ResolvedMonthEntry) => Promise<void>;
-  onLoadSampleData: () => Promise<void>;
+  canManageMembers: boolean;
+  canRecordPayments: boolean;
+  canSendReminders: boolean;
 }
 
 type StatusFilter = 'all' | PaymentStatus;
@@ -53,12 +54,13 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
   onOpenMemberStatement,
   onOpenAddMember,
   onLogReminder,
-  onLoadSampleData,
+  canManageMembers,
+  canRecordPayments,
+  canSendReminders,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [busyMemberId, setBusyMemberId] = useState<string | null>(null);
-  const [seeding, setSeeding] = useState(false);
 
   const currentMonth = getCurrentMonthKey();
 
@@ -117,15 +119,6 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
       await onQuickMarkPaid(entry);
     } finally {
       setBusyMemberId(null);
-    }
-  };
-
-  const handleSeed = async () => {
-    setSeeding(true);
-    try {
-      await onLoadSampleData();
-    } finally {
-      setSeeding(false);
     }
   };
 
@@ -270,23 +263,20 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
             وإصدار التقارير فوراً.
           </p>
           <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-3">
-            <button
-              type="button"
-              onClick={onOpenAddMember}
-              className="w-full sm:w-auto h-11 px-5 bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold rounded-xl inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
-            >
-              <UserPlus className="w-4 h-4" />
-              <span>إضافة أول فرد</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleSeed}
-              disabled={seeding}
-              className="w-full sm:w-auto h-11 px-5 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-60 text-slate-700 text-sm font-medium rounded-xl inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
-            >
-              <Sparkles className="w-4 h-4 text-teal-700" />
-              <span>{seeding ? 'جارٍ التحميل...' : 'تحميل بيانات عائلة تجريبية'}</span>
-            </button>
+            {canManageMembers ? (
+              <button
+                type="button"
+                onClick={onOpenAddMember}
+                className="w-full sm:w-auto h-11 px-5 bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold rounded-xl inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              >
+                <UserPlus className="w-4 h-4" />
+                <span>إضافة أول فرد</span>
+              </button>
+            ) : (
+              <p className="text-xs text-slate-500">
+                بانتظار قيام المشرف أو مدير النظام بإضافة أفراد العائلة إلى قاعدة البيانات.
+              </p>
+            )}
           </div>
         </div>
       ) : (
@@ -420,7 +410,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
 
                           <td className="px-5 py-3.5">
                             <div className="flex items-center justify-end gap-2">
-                              {entry.status !== 'paid' && (
+                              {canRecordPayments && entry.status !== 'paid' && (
                                 <button
                                   type="button"
                                   disabled={isBusy}
@@ -438,10 +428,16 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                                 className="h-9 px-3 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-medium rounded-lg inline-flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
                               >
                                 <Edit3 className="w-3.5 h-3.5" />
-                                <span>{entry.status === 'paid' ? 'تعديل' : 'جزئي'}</span>
+                                <span>
+                                  {canRecordPayments
+                                    ? entry.status === 'paid'
+                                      ? 'تعديل'
+                                      : 'جزئي'
+                                    : 'التفاصيل'}
+                                </span>
                               </button>
 
-                              {entry.remainingAmount > 0 && (
+                              {canSendReminders && entry.remainingAmount > 0 && (
                                 <a
                                   href={waUrl}
                                   target="_blank"
@@ -526,7 +522,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                       </div>
 
                       <div className="flex items-center gap-2">
-                        {entry.status !== 'paid' && (
+                        {canRecordPayments && entry.status !== 'paid' && (
                           <button
                             type="button"
                             disabled={isBusy}
@@ -542,14 +538,20 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                           type="button"
                           onClick={() => onOpenPaymentModal(entry)}
                           className={`${
-                            entry.status === 'paid' ? 'flex-1' : ''
+                            !canRecordPayments || entry.status === 'paid' ? 'flex-1' : ''
                           } min-h-[44px] px-3.5 bg-slate-100 active:bg-slate-200 text-slate-800 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap`}
                         >
                           <Edit3 className="w-4 h-4" />
-                          <span>{entry.status === 'paid' ? 'تعديل الدفعة' : 'جزئي'}</span>
+                          <span>
+                            {canRecordPayments
+                              ? entry.status === 'paid'
+                                ? 'تعديل الدفعة'
+                                : 'جزئي'
+                              : 'التفاصيل والمرفقات'}
+                          </span>
                         </button>
 
-                        {entry.remainingAmount > 0 && (
+                        {canSendReminders && entry.remainingAmount > 0 && (
                           <a
                             href={waUrl}
                             target="_blank"

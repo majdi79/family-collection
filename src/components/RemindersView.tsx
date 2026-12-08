@@ -31,6 +31,8 @@ interface RemindersViewProps {
   members: FamilyMember[];
   payments: MonthlyPayment[];
   selectedMonth: string;
+  canSendReminders: boolean;
+  canEditFundSettings: boolean;
   onChangeMonth: (monthKey: string) => void;
   onLogReminder: (entry: ResolvedMonthEntry) => Promise<void>;
   onOpenEditMember: (member: FamilyMember) => void;
@@ -43,6 +45,8 @@ export const RemindersView: React.FC<RemindersViewProps> = ({
   members,
   payments,
   selectedMonth,
+  canSendReminders,
+  canEditFundSettings,
   onChangeMonth,
   onLogReminder,
   onOpenEditMember,
@@ -118,14 +122,16 @@ export const RemindersView: React.FC<RemindersViewProps> = ({
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={onOpenSettings}
-          className="h-10 px-3.5 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-medium rounded-lg inline-flex items-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
-        >
-          <SlidersHorizontal className="w-4 h-4" />
-          <span>تعديل صيغة رسالة التذكير</span>
-        </button>
+        {canEditFundSettings && (
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="h-10 px-3.5 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-medium rounded-lg inline-flex items-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <SlidersHorizontal className="w-4 h-4" />
+            <span>تعديل صيغة رسالة التذكير</span>
+          </button>
+        )}
       </div>
 
       {unpaidEntries.length === 0 ? (
@@ -170,7 +176,7 @@ export const RemindersView: React.FC<RemindersViewProps> = ({
                 const hasPhone = sanitizePhoneForWhatsApp(entry.member.phone).length >= 7;
                 const waUrl = getWhatsAppUrl(message, entry.member.phone);
                 const lastReminded = entry.payment?.lastRemindedAt
-                  ? entry.payment.lastRemindedAt.toDate().toLocaleDateString('ar-SA', {
+                  ? new Date(entry.payment.lastRemindedAt).toLocaleDateString('ar-SA', {
                       day: 'numeric',
                       month: 'short',
                     })
@@ -218,16 +224,18 @@ export const RemindersView: React.FC<RemindersViewProps> = ({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
-                      <a
-                        href={waUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        onClick={() => void onLogReminder(entry)}
-                        className="flex-1 sm:flex-initial min-h-[42px] px-4 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
-                      >
-                        <MessageCircle className="w-4 h-4 shrink-0" />
-                        <span>{hasPhone ? 'إرسال تذكير واتساب' : 'فتح واتساب واختيار الرقم'}</span>
-                      </a>
+                      {canSendReminders && (
+                        <a
+                          href={waUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={() => void onLogReminder(entry)}
+                          className="flex-1 sm:flex-initial min-h-[42px] px-4 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+                        >
+                          <MessageCircle className="w-4 h-4 shrink-0" />
+                          <span>{hasPhone ? 'إرسال تذكير واتساب' : 'فتح واتساب واختيار الرقم'}</span>
+                        </a>
+                      )}
 
                       <button
                         type="button"
@@ -244,7 +252,7 @@ export const RemindersView: React.FC<RemindersViewProps> = ({
                         <span>{copiedId === entry.member.id ? 'تم النسخ' : 'نسخ النص'}</span>
                       </button>
 
-                      {!hasPhone && (
+                      {!hasPhone && canEditFundSettings && (
                         <button
                           type="button"
                           onClick={() => onOpenEditMember(entry.member)}

@@ -1,8 +1,22 @@
-import { Timestamp } from 'firebase/firestore';
-
 export type PaymentStatus = 'paid' | 'partial' | 'unpaid';
 
-export type ActiveTab = 'ledger' | 'members' | 'reminders' | 'reports';
+export type ActiveTab = 'ledger' | 'members' | 'reminders' | 'reports' | 'operations';
+
+export type UserRole = 'admin' | 'supervisor' | 'user';
+
+export type DatabaseConnectionState = 'connecting' | 'connected' | 'error' | 'unconfigured';
+
+export interface UserProfile {
+  id: string;
+  username: string;
+  email: string | null;
+  fullName: string;
+  phone: string;
+  role: UserRole;
+  isActive: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
 
 export interface UserFund {
   ownerId: string;
@@ -10,25 +24,29 @@ export interface UserFund {
   fundName: string;
   currency: string;
   reminderTemplate: string;
-  createdAt?: Timestamp;
-  updatedAt?: Timestamp;
+  updatedBy?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface FamilyMember {
   id: string;
   ownerId: string;
+  externalKey?: string | null;
   name: string;
   phone: string;
   relation: string;
   monthlyAmount: number;
   startMonth: string; // YYYY-MM
   isActive: boolean;
-  createdAt?: Timestamp;
-  updatedAt?: Timestamp;
+  createdBy?: string | null;
+  updatedBy?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface MonthlyPayment {
-  id: string; // `${memberId}_${monthKey}`
+  id: string;
   ownerId: string;
   memberId: string;
   monthKey: string; // YYYY-MM
@@ -37,13 +55,50 @@ export interface MonthlyPayment {
   status: PaymentStatus;
   paidDate: string; // YYYY-MM-DD or ''
   note: string;
-  lastRemindedAt?: Timestamp;
-  createdAt?: Timestamp;
-  updatedAt?: Timestamp;
+  lastRemindedAt?: string | null;
+  recordedBy?: string | null;
+  updatedBy?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface PaymentAttachment {
+  id: string;
+  memberId: string | null;
+  paymentId: string | null;
+  monthKey: string | null;
+  title: string;
+  fileName: string;
+  mimeType: string;
+  fileSize: number;
+  storagePath: string;
+  uploadedBy?: string | null;
+  createdAt: string;
+}
+
+export interface ActivityLogEntry {
+  id: string;
+  actorId: string | null;
+  actorName: string;
+  actorRole: string;
+  action: 'create' | 'update' | 'delete' | 'backup' | 'restore' | 'migrate' | 'user_manage';
+  entityType: string;
+  entityId: string | null;
+  summary: string;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface ImportSummary {
+  membersCreated: number;
+  membersSkipped: number;
+  paymentsCreated: number;
+  paymentsUpdated: number;
+  paymentsSkipped: number;
 }
 
 /**
- * Verbatim validation constants synced with firebase-blueprint.json and firestore.rules
+ * Validation constants aligned with supabase_setup.sql and lib/supabaseAdmin.ts
  */
 export const FIELD_LIMITS = {
   USERNAME_MIN: 3,
@@ -58,6 +113,8 @@ export const FIELD_LIMITS = {
   AMOUNT_MIN: 0,
   AMOUNT_MAX: 1000000,
   NOTE_MAX: 160,
+  ATTACHMENT_TITLE_MAX: 140,
+  MAX_ATTACHMENT_BYTES: 10 * 1024 * 1024,
 } as const;
 
 export const FIELD_PATTERNS = {

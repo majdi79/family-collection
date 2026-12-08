@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Check, Copy, MessageCircle, Printer } from 'lucide-react';
-import { FamilyMember, MonthlyPayment, UserFund } from '../types';
+import { Check, Copy, FileSpreadsheet, MessageCircle, Printer } from 'lucide-react';
+import { ActivityLog, FamilyMember, MonthlyPayment, UserFund } from '../types';
+import { exportFundToExcel } from '../utils/excel';
 import {
   addMonths,
   formatAmount,
@@ -24,7 +25,9 @@ interface ReportsViewProps {
   fund: UserFund;
   members: FamilyMember[];
   payments: MonthlyPayment[];
+  activityLogs: ActivityLog[];
   selectedMonth: string;
+  canExportExcel: boolean;
   onNotify: (msg: string) => void;
 }
 
@@ -34,7 +37,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   fund,
   members,
   payments,
+  activityLogs,
   selectedMonth,
+  canExportExcel,
   onNotify,
 }) => {
   const currentMonth = getCurrentMonthKey();
@@ -576,6 +581,30 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 <span>طباعة / PDF</span>
               </button>
             </div>
+
+            {canExportExcel && (
+              <button
+                type="button"
+                onClick={() => {
+                  exportFundToExcel({
+                    fund,
+                    members,
+                    payments,
+                    activityLogs,
+                    monthFilter: mode === 'monthly' ? singleMonth : undefined,
+                  });
+                  onNotify('تم تصدير ملف Excel بنجاح.');
+                }}
+                className="w-full min-h-[44px] px-4 bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-900 text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <FileSpreadsheet className="w-4 h-4 shrink-0" />
+                <span>
+                  {mode === 'monthly'
+                    ? `تصدير شهر ${formatMonthArabic(singleMonth)} إلى Excel (.xlsx)`
+                    : 'تصدير السجل الكامل إلى Excel (.xlsx)'}
+                </span>
+              </button>
+            )}
           </div>
         </div>
       </div>

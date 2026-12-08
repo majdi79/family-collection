@@ -7,6 +7,7 @@ interface MembersViewProps {
   fund: UserFund;
   members: FamilyMember[];
   payments: MonthlyPayment[];
+  canManageMembers: boolean;
   onOpenAddMember: () => void;
   onOpenEditMember: (member: FamilyMember) => void;
   onOpenMemberStatement: (member: FamilyMember) => void;
@@ -16,6 +17,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
   fund,
   members,
   payments,
+  canManageMembers,
   onOpenAddMember,
   onOpenEditMember,
   onOpenMemberStatement,
@@ -75,18 +77,24 @@ export const MembersView: React.FC<MembersViewProps> = ({
         </div>
 
         <div className="p-4 sm:p-5 flex items-center justify-between sm:justify-end">
-          <div className="sm:hidden">
-            <p className="text-xs text-slate-500">إدارة القائمة</p>
-            <p className="text-sm font-medium text-slate-800 mt-0.5">أضف فرداً جديداً للعائلة</p>
-          </div>
-          <button
-            type="button"
-            onClick={onOpenAddMember}
-            className="h-11 px-5 bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold rounded-xl inline-flex items-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
-          >
-            <UserPlus className="w-4 h-4" />
-            <span>إضافة فرد جديد</span>
-          </button>
+          {canManageMembers ? (
+            <>
+              <div className="sm:hidden">
+                <p className="text-xs text-slate-500">إدارة القائمة</p>
+                <p className="text-sm font-medium text-slate-800 mt-0.5">أضف فرداً جديداً للعائلة</p>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenAddMember}
+                className="h-11 px-5 bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold rounded-xl inline-flex items-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <UserPlus className="w-4 h-4" />
+                <span>إضافة فرد جديد</span>
+              </button>
+            </>
+          ) : (
+            <p className="text-xs text-slate-500">وضع العرض فقط (صلاحية القراءة)</p>
+          )}
         </div>
       </div>
 
@@ -193,14 +201,16 @@ export const MembersView: React.FC<MembersViewProps> = ({
                               <FileText className="w-3.5 h-3.5" />
                               <span>تقرير فردي</span>
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => onOpenEditMember(member)}
-                              className="h-9 px-3 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-medium rounded-lg inline-flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
-                            >
-                              <Edit3 className="w-3.5 h-3.5" />
-                              <span>تعديل</span>
-                            </button>
+                            {canManageMembers && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenEditMember(member)}
+                                className="h-9 px-3 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-medium rounded-lg inline-flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                                <span>تعديل</span>
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -253,14 +263,16 @@ export const MembersView: React.FC<MembersViewProps> = ({
                       <FileText className="w-4 h-4" />
                       <span>كشف وتقرير فردي</span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => onOpenEditMember(member)}
-                      className="min-h-[44px] px-4 bg-white border border-slate-200 active:bg-slate-50 text-slate-700 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
-                    >
-                      <Edit3 className="w-4 h-4" />
-                      <span>تعديل</span>
-                    </button>
+                    {canManageMembers && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenEditMember(member)}
+                        className="min-h-[44px] px-4 bg-white border border-slate-200 active:bg-slate-50 text-slate-700 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                      >
+                        <Edit3 className="w-4 h-4" />
+                        <span>تعديل</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               ))}

@@ -1,11 +1,15 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { onAuthStateChanged, User } from 'firebase/auth';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { User } from '@supabase/supabase-js';
 import {
+  AlertTriangle,
   Bell,
   CalendarCheck2,
+  Database,
   FileBarChart2,
   LogOut,
+  RefreshCw,
   Settings,
+  ShieldCheck,
   UserPlus,
   Users,
 } from 'lucide-react';
@@ -14,36 +18,42 @@ import { LoginView } from './components/LoginView';
 import { MemberModal } from './components/MemberModal';
 import { MemberStatementModal } from './components/MemberStatementModal';
 import { MembersView } from './components/MembersView';
+import { OperationsView } from './components/OperationsView';
 import { PaymentModal } from './components/PaymentModal';
 import { RemindersView } from './components/RemindersView';
 import { ReportsView } from './components/ReportsView';
 import { SettingsModal } from './components/SettingsModal';
 import {
-  auth,
+  createAttachmentSignedUrl,
   createMember,
   deleteMemberAndPayments,
-  ensureUserFund,
+  deletePaymentAttachment,
   extractDisplayUsername,
-  isAllowedAuthUser,
+  fetchAllFundData,
+  fetchUserProfile,
+  isSupabaseConfigured,
   recordReminderSent,
   saveMonthlyPayment,
   saveRememberedUsername,
-  seedSampleFamilyData,
   signOutUser,
-  subscribeMembers,
-  subscribePayments,
-  subscribeUserFund,
+  subscribeFundRealtime,
+  supabase,
   updateFundSettings,
   updateMember,
-} from './firebase';
+  uploadPaymentAttachment,
+} from './supabase';
 import {
   ActiveTab,
+  ActivityLogEntry,
+  DatabaseConnectionState,
   DEFAULT_REMINDER_TEMPLATE,
   FamilyMember,
   FIXED_CURRENCY,
   FIXED_CURRENCY_LABEL,
   MonthlyPayment,
+  PaymentAttachment,
   UserFund,
+  UserProfile,
 } from './types';
 import {
   getCurrentMonthKey,
@@ -52,23 +62,33 @@ import {
   resolveMemberMonthEntry,
   ResolvedMonthEntry,
 } from './utils/format';
+import { getRolePermissions, ROLE_LABELS } from './utils/permissions';
 
 const TAB_META: Record<ActiveTab, { label: string; shortLabel: string; title: string }> = {
   ledger: { label: 'التحصيل الشهري', shortLabel: 'التحصيل', title: 'التحصيل الشهري' },
   members: { label: 'أفراد العائلة', shortLabel: 'الأفراد', title: 'أفراد العائلة' },
   reminders: { label: 'التذكيرات', shortLabel: 'التذكيرات', title: 'تذكير غير المسددين' },
   reports: { label: 'التقارير', shortLabel: 'التقارير', title: 'التقارير والمشاركة' },
+  operations: { label: 'الإدارة والسجل', shortLabel: 'الإدارة', title: 'الإدارة والنسخ والسجل' },
 };
 
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
+  const [profile, setProfile] = useState<UserProfile | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [passwordRecoveryMode, setPasswordRecoveryMode] = useState(false);
+
+  const [dbState, setDbState] = useState<DatabaseConnectionState>(
+    isSupabaseConfigured ? 'connecting' : 'unconfigured'
+  );
+  const [dbError, setDbError] = useState<string | null>(null);
 
   const [fund, setFund] = useState<UserFund | null>(null);
   const [members, setMembers] = useState<FamilyMember[]>([]);
   const [payments, setPayments] = useState<MonthlyPayment[]>([]);
+  const [attachments, setAttachments] = useState<PaymentAttachment[]>([]);
+  const [activityLogs, setActivityLogs] = useState<ActivityLogEntry[]>([]);
   const [dataLoading, setDataLoading] = useState(true);
-  const [fatalError, setFatalError] = useState<Error | null>(null);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('ledger');
   const [selectedMonth, setSelectedMonth] = useState<string>(getCurrentMonthKey());
@@ -82,119 +102,146 @@ export default function App() {
 
   // Toast feedback
   const [toast, setToast] = useState<string | null>(null);
+  const reloadTimerRef = useRef<number | null>(null);
 
-  const showToast = (message: string) => {
+  const showToast = useCallback((message: string) => {
     setToast(message);
-  };
+  }, []);
 
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => setToast(null), 3000);
+    const t = setTimeout(() => setToast(null), 3200);
     return () => clearTimeout(t);
   }, [toast]);
 
-  // Listen to Firebase Auth state (phone or username/password sessions; sign out legacy Google sessions)
+  // Listen to Supabase Auth state
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (firebaseUser) => {
-      if (firebaseUser && !isAllowedAuthUser(firebaseUser)) {
-        void signOutUser();
-        setUser(null);
-        setAuthReady(true);
-        setDataLoading(false);
-        return;
-      }
-
-      if (firebaseUser) {
-        saveRememberedUsername(extractDisplayUsername(firebaseUser));
-      }
-      setUser(firebaseUser);
+    if (!supabase) {
       setAuthReady(true);
-      if (!firebaseUser) {
-        setFund(null);
-        setMembers([]);
-        setPayments([]);
+      setDataLoading(false);
+      setDbState('unconfigured');
+      return;
+    }
+
+    let mounted = true;
+
+    void supabase.auth.getSession().then(({ data }) => {
+      if (!mounted) return;
+      const sessionUser = data.session?.user ?? null;
+      if (sessionUser) {
+        saveRememberedUsername(extractDisplayUsername(sessionUser));
+      }
+      setUser(sessionUser);
+      setAuthReady(true);
+      if (!sessionUser) {
         setDataLoading(false);
       }
     });
-    return () => unsub();
-  }, []);
 
-  // Initialize fund document and subscribe to real-time Firestore collections after login
-  useEffect(() => {
-    if (!authReady || !user) return;
-
-    let cancelled = false;
-    let unsubFund: (() => void) | null = null;
-    let unsubMembers: (() => void) | null = null;
-    let unsubPayments: (() => void) | null = null;
-
-    const displayUsername = extractDisplayUsername(user);
-    setDataLoading(true);
-
-    ensureUserFund(user.uid, displayUsername)
-      .then((initialFund) => {
-        if (cancelled) return;
-        setFund(initialFund);
-
-        let membersLoaded = false;
-        let paymentsLoaded = false;
-        const markReady = () => {
-          if (membersLoaded && paymentsLoaded && !cancelled) {
-            setDataLoading(false);
-          }
-        };
-
-        unsubFund = subscribeUserFund(
-          user.uid,
-          (nextFund) => {
-            if (nextFund && !cancelled) setFund(nextFund);
-          },
-          (err) => {
-            if (!cancelled) setFatalError(err);
-          }
-        );
-
-        unsubMembers = subscribeMembers(
-          user.uid,
-          (list) => {
-            if (cancelled) return;
-            setMembers(list);
-            membersLoaded = true;
-            markReady();
-          },
-          (err) => {
-            if (!cancelled) setFatalError(err);
-          }
-        );
-
-        unsubPayments = subscribePayments(
-          user.uid,
-          (list) => {
-            if (cancelled) return;
-            setPayments(list);
-            paymentsLoaded = true;
-            markReady();
-          },
-          (err) => {
-            if (!cancelled) setFatalError(err);
-          }
-        );
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setFatalError(err instanceof Error ? err : new Error(String(err)));
-        }
-      });
+    const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
+      if (!mounted) return;
+      if (event === 'PASSWORD_RECOVERY') {
+        setPasswordRecoveryMode(true);
+      }
+      const nextUser = session?.user ?? null;
+      if (nextUser) {
+        saveRememberedUsername(extractDisplayUsername(nextUser));
+      } else {
+        setProfile(null);
+        setFund(null);
+        setMembers([]);
+        setPayments([]);
+        setAttachments([]);
+        setActivityLogs([]);
+        setDataLoading(false);
+      }
+      setUser(nextUser);
+      setAuthReady(true);
+    });
 
     return () => {
-      cancelled = true;
-      if (unsubFund) unsubFund();
-      if (unsubMembers) unsubMembers();
-      if (unsubPayments) unsubPayments();
+      mounted = false;
+      sub.subscription.unsubscribe();
     };
-  }, [authReady, user]);
+  }, []);
 
-  // Count unpaid/partial members for selected month (for clean text indicator in nav)
+  const loadWorkspaceData = useCallback(
+    async (authUser: User, showLoadingSkeleton = false) => {
+      if (showLoadingSkeleton) setDataLoading(true);
+      setDbState('connecting');
+      setDbError(null);
+      try {
+        const userProfile = await fetchUserProfile(authUser.id);
+        setProfile(userProfile);
+
+        if (!userProfile.isActive) {
+          setDbState('error');
+          setDbError('حسابك معطّل حالياً. يرجى التواصل مع مدير النظام لإعادة تفعيله.');
+          setDataLoading(false);
+          return;
+        }
+
+        const displayName = extractDisplayUsername(authUser, userProfile);
+        const data = await fetchAllFundData(displayName);
+        setFund(data.fund);
+        setMembers(data.members);
+        setPayments(data.payments);
+        setAttachments(data.attachments);
+        setActivityLogs(data.activityLogs);
+        setDbState('connected');
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'تعذّر الاتصال بقاعدة بيانات Supabase.';
+        setDbState('error');
+        setDbError(msg);
+      } finally {
+        setDataLoading(false);
+      }
+    },
+    []
+  );
+
+  // Initial data load & Realtime multi-user sync after login
+  useEffect(() => {
+    if (!authReady || !user || passwordRecoveryMode) return;
+
+    void loadWorkspaceData(user, true);
+
+    const scheduleReload = () => {
+      if (reloadTimerRef.current) {
+        window.clearTimeout(reloadTimerRef.current);
+      }
+      reloadTimerRef.current = window.setTimeout(() => {
+        void loadWorkspaceData(user, false);
+      }, 250);
+    };
+
+    const unsubRealtime = subscribeFundRealtime(scheduleReload);
+
+    return () => {
+      if (reloadTimerRef.current) {
+        window.clearTimeout(reloadTimerRef.current);
+      }
+      unsubRealtime();
+    };
+  }, [authReady, user, passwordRecoveryMode, loadWorkspaceData]);
+
+  // Keep open PaymentModal entry synced with realtime payments updates
+  useEffect(() => {
+    if (!paymentModalEntry) return;
+    const freshMember = members.find((m) => m.id === paymentModalEntry.member.id);
+    if (!freshMember) return;
+    const freshPayment = payments.find(
+      (p) => p.memberId === freshMember.id && p.monthKey === paymentModalEntry.monthKey
+    );
+    setPaymentModalEntry(
+      resolveMemberMonthEntry(freshMember, paymentModalEntry.monthKey, freshPayment)
+    );
+  }, [members, payments]);
+
+  const permissions = useMemo(() => getRolePermissions(profile?.role), [profile?.role]);
+
+  // Count unpaid/partial members for selected month
   const pendingCount = useMemo(() => {
     const paymentMap = new Map<string, MonthlyPayment>();
     payments.forEach((p) => {
@@ -208,10 +255,6 @@ export default function App() {
     }, 0);
   }, [members, payments, selectedMonth]);
 
-  if (fatalError) {
-    throw fatalError;
-  }
-
   if (!authReady) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6" dir="rtl">
@@ -223,15 +266,55 @@ export default function App() {
     );
   }
 
-  if (!user) {
-    return <LoginView />;
+  if (!user || passwordRecoveryMode) {
+    return (
+      <LoginView
+        passwordRecoveryMode={passwordRecoveryMode}
+        onRecoveryComplete={() => {
+          setPasswordRecoveryMode(false);
+          if (user) void loadWorkspaceData(user, true);
+        }}
+      />
+    );
   }
 
-  const displayUsername = extractDisplayUsername(user);
+  if (dbState === 'error' && !profile?.isActive && dbError) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6" dir="rtl">
+        <div className="w-full max-w-lg bg-white border border-slate-200 rounded-2xl p-8 space-y-5">
+          <div className="flex items-center gap-3 text-red-700">
+            <AlertTriangle className="w-6 h-6 shrink-0" />
+            <h1 className="text-xl font-bold font-display">تعذّر الاتصال بقاعدة البيانات</h1>
+          </div>
+          <p className="text-sm text-slate-600 leading-relaxed">{dbError}</p>
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={() => void loadWorkspaceData(user, true)}
+              className="h-10 px-4 bg-teal-700 hover:bg-teal-800 text-white text-sm font-medium rounded-lg inline-flex items-center gap-2 cursor-pointer"
+            >
+              <RefreshCw className="w-4 h-4" />
+              <span>إعادة المحاولة</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void signOutUser()}
+              className="h-10 px-4 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-sm font-medium rounded-lg inline-flex items-center gap-2 cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>تسجيل الخروج</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const displayUsername = extractDisplayUsername(user, profile);
 
   const activeFund: UserFund = {
-    ownerId: user.uid,
-    username: fund?.username || displayUsername,
+    ownerId: 'main',
+    username: displayUsername,
     fundName: fund?.fundName || 'صندوق العائلة',
     currency: FIXED_CURRENCY,
     reminderTemplate: fund?.reminderTemplate || DEFAULT_REMINDER_TEMPLATE,
@@ -248,23 +331,34 @@ export default function App() {
     startMonth: string;
     isActive: boolean;
   }) => {
+    if (!permissions.canManageMembers) {
+      throw new Error('صلاحيتك لا تسمح بإضافة أو تعديل أفراد العائلة.');
+    }
     if (editingMember) {
-      await updateMember(user.uid, editingMember.id, data);
+      await updateMember(user.id, editingMember.id, data);
       showToast(`تم تحديث بيانات ${data.name}.`);
     } else {
-      await createMember(user.uid, data);
+      await createMember(user.id, data);
       showToast(`تمت إضافة ${data.name} إلى الصندوق.`);
     }
+    await loadWorkspaceData(user, false);
   };
 
   const handleDeleteMember = async (member: FamilyMember) => {
-    const paymentIds = payments.filter((p) => p.memberId === member.id).map((p) => p.id);
-    await deleteMemberAndPayments(user.uid, member.id, paymentIds);
+    if (!permissions.canManageMembers) {
+      throw new Error('صلاحيتك لا تسمح بحذف أفراد العائلة.');
+    }
+    await deleteMemberAndPayments(member.id);
     showToast(`تم حذف ${member.name} وسجلاته.`);
+    await loadWorkspaceData(user, false);
   };
 
   const handleQuickMarkPaid = async (entry: ResolvedMonthEntry) => {
-    await saveMonthlyPayment(user.uid, {
+    if (!permissions.canRecordPayments) {
+      showToast('صلاحيتك للعرض فقط ولا تسمح بتسجيل الدفعات.');
+      return;
+    }
+    await saveMonthlyPayment(user.id, {
       memberId: entry.member.id,
       monthKey: entry.monthKey,
       expectedAmount: entry.expectedAmount,
@@ -274,6 +368,7 @@ export default function App() {
       existingPayment: entry.payment,
     });
     showToast(`تم تسجيل دفع ${entry.member.name} بالكامل.`);
+    await loadWorkspaceData(user, false);
   };
 
   const handleSavePayment = async (data: {
@@ -284,21 +379,27 @@ export default function App() {
     paidDate: string;
     note: string;
   }) => {
+    if (!permissions.canRecordPayments) {
+      throw new Error('صلاحيتك للعرض فقط ولا تسمح بتسجيل الدفعات.');
+    }
     const existingPayment = payments.find(
       (p) => p.memberId === data.memberId && p.monthKey === data.monthKey
     );
-    await saveMonthlyPayment(user.uid, {
+    await saveMonthlyPayment(user.id, {
       ...data,
       existingPayment,
     });
     showToast('تم حفظ حالة الدفع بنجاح.');
+    await loadWorkspaceData(user, false);
   };
 
   const handleLogReminder = async (entry: ResolvedMonthEntry) => {
+    if (!permissions.canSendReminders) return;
     try {
-      await recordReminderSent(user.uid, entry.member, entry.monthKey, entry.payment);
+      await recordReminderSent(user.id, entry.member, entry.monthKey, entry.payment);
+      await loadWorkspaceData(user, false);
     } catch {
-      // Reminder link already opened; ignore silent log failure
+      // Reminder link already opened
     }
   };
 
@@ -306,13 +407,48 @@ export default function App() {
     fundName: string;
     reminderTemplate: string;
   }) => {
-    await updateFundSettings(user.uid, data);
+    if (!permissions.canEditFundSettings) {
+      throw new Error('صلاحيتك لا تسمح بتعديل إعدادات الصندوق.');
+    }
+    await updateFundSettings(user.id, data);
     showToast('تم حفظ إعدادات الصندوق.');
+    await loadWorkspaceData(user, false);
   };
 
-  const handleLoadSampleData = async () => {
-    await seedSampleFamilyData(user.uid);
-    showToast('تم تحميل بيانات العائلة التجريبية بنجاح.');
+  const handleUploadAttachment = async (params: {
+    file: File;
+    title: string;
+    memberId?: string | null;
+    paymentId?: string | null;
+    monthKey?: string | null;
+  }) => {
+    if (!permissions.canUploadAttachments) {
+      throw new Error('صلاحيتك لا تسمح برفع المرفقات.');
+    }
+    await uploadPaymentAttachment(user.id, params);
+    showToast('تم رفع المرفق بنجاح.');
+    await loadWorkspaceData(user, false);
+  };
+
+  const handleDownloadAttachment = async (attachment: PaymentAttachment) => {
+    const signedUrl = await createAttachmentSignedUrl(attachment.storagePath);
+    const link = document.createElement('a');
+    link.href = signedUrl;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
+  const handleDeleteAttachment = async (attachment: PaymentAttachment) => {
+    if (!permissions.canDeleteAttachments) {
+      showToast('صلاحيتك لا تسمح بحذف المرفقات.');
+      return;
+    }
+    await deletePaymentAttachment(attachment);
+    showToast('تم حذف المرفق.');
+    await loadWorkspaceData(user, false);
   };
 
   const navItems: { id: ActiveTab; icon: React.ComponentType<{ className?: string }> }[] = [
@@ -320,6 +456,7 @@ export default function App() {
     { id: 'members', icon: Users },
     { id: 'reminders', icon: Bell },
     { id: 'reports', icon: FileBarChart2 },
+    { id: 'operations', icon: Database },
   ];
 
   return (
@@ -371,9 +508,16 @@ export default function App() {
           </button>
 
           <div className="px-3.5 pt-2 pb-1 flex items-center justify-between gap-2">
-            <span className="text-xs font-mono text-slate-500 truncate" dir="ltr">
-              {displayUsername}
-            </span>
+            <div className="min-w-0">
+              <div className="text-xs font-mono text-slate-700 truncate" dir="ltr">
+                {displayUsername}
+              </div>
+              {profile && (
+                <div className="text-[11px] text-teal-700 font-medium truncate">
+                  {ROLE_LABELS[profile.role]}
+                </div>
+              )}
+            </div>
             <button
               type="button"
               onClick={() => void signOutUser()}
@@ -389,10 +533,8 @@ export default function App() {
 
       {/* Main Content Shell */}
       <div className="flex-1 flex flex-col min-w-0 lg:pr-64">
-        {/* Top Bar: Compact Mobile (52px) + Crisp Desktop (64px) */}
         <header className="sticky top-0 z-20 bg-white/95 backdrop-blur-md border-b border-slate-200 h-[52px] lg:h-16 no-print">
           <div className="max-w-6xl mx-auto h-full px-4 lg:px-8 flex items-center justify-between gap-4">
-            {/* Zone 1: Title / Brand */}
             <div className="min-w-0">
               <h1 className="text-base lg:text-lg font-bold font-display text-slate-900 truncate">
                 <span className="lg:hidden">{activeFund.fundName}</span>
@@ -400,26 +542,35 @@ export default function App() {
               </h1>
             </div>
 
-            {/* Zone 2: Desktop Context Metadata (Clean Unboxed Text) */}
             <div className="hidden lg:flex items-center gap-2 text-xs text-slate-500 whitespace-nowrap">
               <span>{members.filter((m) => m.isActive).length} فرد نشط</span>
               <span aria-hidden="true">·</span>
               <span>{FIXED_CURRENCY_LABEL}</span>
+              {profile && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1 text-teal-800 font-medium">
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>{ROLE_LABELS[profile.role]}</span>
+                  </span>
+                </>
+              )}
             </div>
 
-            {/* Zone 3: Single Primary Action (+ mobile settings & logout icons) */}
             <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  setEditingMember(null);
-                  setMemberModalOpen(true);
-                }}
-                className="h-9 lg:h-10 px-3 lg:px-4 bg-teal-700 hover:bg-teal-800 text-white text-xs lg:text-sm font-medium rounded-lg inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <UserPlus className="w-4 h-4" />
-                <span>إضافة فرد</span>
-              </button>
+              {permissions.canManageMembers && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingMember(null);
+                    setMemberModalOpen(true);
+                  }}
+                  className="h-9 lg:h-10 px-3 lg:px-4 bg-teal-700 hover:bg-teal-800 text-white text-xs lg:text-sm font-medium rounded-lg inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <UserPlus className="w-4 h-4" />
+                  <span>إضافة فرد</span>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -442,8 +593,24 @@ export default function App() {
           </div>
         </header>
 
-        {/* Active View Viewport */}
-        <main className="flex-1 max-w-6xl w-full mx-auto px-4 lg:px-8 py-5 lg:py-7 pb-24 lg:pb-10">
+        <main className="flex-1 max-w-6xl w-full mx-auto px-4 lg:px-8 py-5 lg:py-7 pb-24 lg:pb-10 space-y-5">
+          {dbState === 'error' && dbError && (
+            <div className="bg-red-50 border border-red-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-sm text-red-800 no-print">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5 text-red-700" />
+                <span>{dbError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadWorkspaceData(user, true)}
+                className="h-9 px-3.5 bg-red-700 hover:bg-red-800 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer self-start sm:self-center shrink-0"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>إعادة المحاولة</span>
+              </button>
+            </div>
+          )}
+
           {activeTab === 'ledger' && (
             <LedgerView
               fund={activeFund}
@@ -451,6 +618,9 @@ export default function App() {
               payments={payments}
               selectedMonth={selectedMonth}
               loading={dataLoading}
+              canManageMembers={permissions.canManageMembers}
+              canRecordPayments={permissions.canRecordPayments}
+              canSendReminders={permissions.canSendReminders}
               onChangeMonth={setSelectedMonth}
               onQuickMarkPaid={handleQuickMarkPaid}
               onOpenPaymentModal={setPaymentModalEntry}
@@ -460,7 +630,6 @@ export default function App() {
                 setMemberModalOpen(true);
               }}
               onLogReminder={handleLogReminder}
-              onLoadSampleData={handleLoadSampleData}
             />
           )}
 
@@ -469,6 +638,7 @@ export default function App() {
               fund={activeFund}
               members={members}
               payments={payments}
+              canManageMembers={permissions.canManageMembers}
               onOpenAddMember={() => {
                 setEditingMember(null);
                 setMemberModalOpen(true);
@@ -487,6 +657,8 @@ export default function App() {
               members={members}
               payments={payments}
               selectedMonth={selectedMonth}
+              canSendReminders={permissions.canSendReminders}
+              canEditFundSettings={permissions.canEditFundSettings}
               onChangeMonth={setSelectedMonth}
               onLogReminder={handleLogReminder}
               onOpenEditMember={(member) => {
@@ -507,15 +679,33 @@ export default function App() {
               onNotify={showToast}
             />
           )}
+
+          {activeTab === 'operations' && (
+            <OperationsView
+              fund={activeFund}
+              members={members}
+              payments={payments}
+              attachments={attachments}
+              activityLogs={activityLogs}
+              selectedMonth={selectedMonth}
+              currentProfile={profile}
+              permissions={permissions}
+              onUploadAttachment={handleUploadAttachment}
+              onDownloadAttachment={handleDownloadAttachment}
+              onDeleteAttachment={handleDeleteAttachment}
+              onDataMutated={() => loadWorkspaceData(user, false)}
+              onNotify={showToast}
+            />
+          )}
         </main>
       </div>
 
-      {/* Mobile Fixed Bottom Tab Bar (64px height, total sticky <= 15% of viewport) */}
+      {/* Mobile Fixed Bottom Tab Bar */}
       <nav
         aria-label="التنقل السفلي"
         className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 pb-safe no-print"
       >
-        <div className="grid grid-cols-4 h-16">
+        <div className="grid grid-cols-5 h-16">
           {navItems.map(({ id, icon: Icon }) => {
             const isActive = activeTab === id;
             return (
@@ -554,14 +744,21 @@ export default function App() {
           setEditingMember(null);
         }}
         onSave={handleSaveMember}
-        onDelete={handleDeleteMember}
+        onDelete={permissions.canManageMembers ? handleDeleteMember : undefined}
       />
 
       <PaymentModal
         entry={paymentModalEntry}
         currency={activeFund.currency}
+        attachments={attachments}
+        canRecordPayments={permissions.canRecordPayments}
+        canUploadAttachments={permissions.canUploadAttachments}
+        canDeleteAttachments={permissions.canDeleteAttachments}
         onClose={() => setPaymentModalEntry(null)}
         onSave={handleSavePayment}
+        onUploadAttachment={handleUploadAttachment}
+        onDownloadAttachment={handleDownloadAttachment}
+        onDeleteAttachment={handleDeleteAttachment}
       />
 
       <MemberStatementModal
@@ -576,12 +773,14 @@ export default function App() {
       <SettingsModal
         isOpen={settingsOpen}
         fund={activeFund}
+        authUser={user}
+        profile={profile}
         username={displayUsername}
+        canEditFundSettings={permissions.canEditFundSettings}
         onClose={() => setSettingsOpen(false)}
         onSave={handleSaveSettings}
       />
 
-      {/* Quiet Toast Feedback */}
       {toast && (
         <div
           role="status"
