@@ -1,6 +1,7 @@
-import { FamilyMember, MonthlyPayment, UserFund } from '../types';
+import { ActivityLogEntry, FamilyMember, MonthlyPayment, UserFund } from '../types';
 import {
   formatMonthArabic,
+  getCurrentMonthKey,
   getStatusLabelArabic,
   isMemberApplicableForMonth,
   resolveMemberMonthEntry,
@@ -15,7 +16,11 @@ function escapeXml(value: string | number | boolean | null | undefined): string 
     .replaceAll("'", '&apos;');
 }
 
-function buildCell(value: string | number, type: 'String' | 'Number' = 'String', styleId?: string): string {
+function buildCell(
+  value: string | number,
+  type: 'String' | 'Number' = 'String',
+  styleId?: string
+): string {
   const styleAttr = styleId ? ` ss:StyleID="${styleId}"` : '';
   return `<Cell${styleAttr}><Data ss:Type="${type}">${escapeXml(value)}</Data></Cell>`;
 }
@@ -29,32 +34,36 @@ function buildWorksheet(name: string, rows: string[]): string {
   return `<Worksheet ss:Name="${escapeXml(safeName)}" ss:RightToLeft="1"><Table>${rows.join('')}</Table></Worksheet>`;
 }
 
-/**
- * Generates a UTF-8 Excel SpreadsheetML (.xls) workbook compatible with Microsoft Excel,
- * LibreOffice Calc, and Google Sheets, with zero vulnerable third-party binary parsers.
- */
-export function exportFundWorkbookToExcel(params: {
+export interface ExportFundToExcelParams {
   fund: UserFund;
   members: FamilyMember[];
   payments: MonthlyPayment[];
-  selectedMonth: string;
-}): void {
-  const { fund, members, payments, selectedMonth } = params;
+  activityLogs?: ActivityLogEntry[];
+  monthFilter?: string;
+}
+
+/**
+ * Generates and downloads a UTF-8 Excel SpreadsheetML (.xls) workbook compatible with
+ * Microsoft Excel, LibreOffice Calc, and Google Sheets, without vulnerable binary parsers.
+ */
+export function exportFundToExcel(params: ExportFundToExcelParams): void {
+  const { fund, members, payments, activityLogs = [], monthFilter } = params;
+  const targetMonth = monthFilter || getCurrentMonthKey();
 
   const memberById = new Map<string, FamilyMember>();
   members.forEach((m) => memberById.set(m.id, m));
 
   const monthPaymentMap = new Map<string, MonthlyPayment>();
   payments.forEach((p) => {
-    if (p.monthKey === selectedMonth) {
+    if (p.monthKey === targetMonth) {
       monthPaymentMap.set(p.memberId, p);
     }
   });
 
-  // Sheet 1: Selected Month Ledger
+  // Sheet 1: Target Month Ledger
   const monthRows: string[] = [
     buildRow([
-      buildCell(`${fund.fundName} - ${formatMonthArabic(selectedMonth)}`, 'String', 'Header'),
+      buildCell(`${fund.fundName} - ${formatMonthArabic(targetMonth)}`, 'String', 'Header'),
     ]),
     buildRow([
       buildCell('الاسم', 'String', 'Header'),
@@ -70,9 +79,9 @@ export function exportFundWorkbookToExcel(params: {
   ];
 
   members
-    .filter((m) => isMemberApplicableForMonth(m, selectedMonth, monthPaymentMap.get(m.id)))
+    .filter((m) => isMemberApplicableForMonth(m, targetMonth, monthPaymentMap.get(m.id)))
     .forEach((m) => {
-      const entry = resolveMemberMonthEntry(m, selectedMonth, monthPaymentMap.get(m.id));
+      const entry = resolveMemberMonthEntry(m, targetMonth, monthPaymentMap.get(m.id));
       monthRows.push(
         buildRow([
           buildCell(m.name),
@@ -113,7 +122,11 @@ export function exportFundWorkbookToExcel(params: {
     );
   });
 
-  // Sheet 3: Full Payments History
+  // Sheet 3: Payments History (filtered to monthFilter if specified, else full history)
+  const filteredPayments = monthFilter
+    ? payments.filter((p) => p.monthKey === monthFilter)
+    : payments;
+
   const paymentRows: string[] = [
     buildRow([
       buildCell('الشهر', 'String', 'Header'),
@@ -126,7 +139,7 @@ export function exportFundWorkbookToExcel(params: {
     ]),
   ];
 
-  payments.forEach((p) => {
+  filteredPayments.forEach((p) => {
     const memberName = memberById.get(p.memberId)?.name || p.memberId;
     paymentRows.push(
       buildRow([
@@ -141,6 +154,37 @@ export function exportFundWorkbookToExcel(params: {
     );
   });
 
+  const sheets: string[] = [
+    buildWorksheet(`تحصيل ${targetMonth}`, monthRows),
+    buildWorksheet('أفراد العائلة', memberRows),
+    buildWorksheet(monthFilter ? `دفعات ${monthFilter}` : 'سجل الدفعات الكامل', paymentRows),
+  ];
+
+  // Sheet 4 (Optional): Activity Audit Log
+  if (activityLogs.length > 0) {
+    const logRows: string[] = [
+      buildRow([
+        buildCell('التاريخ والوقت', 'String', 'Header'),
+        buildCell('المستخدم', 'String', 'Header'),
+        buildCell('الإجراء', 'String', 'Header'),
+        buildCell('الملخص', 'String', 'Header'),
+      ]),
+    ];
+
+    activityLogs.forEach((log) => {
+      logRows.push(
+        buildRow([
+          buildCell(log.createdAt ? new Date(log.createdAt).toLocaleString('en-GB') : ''),
+          buildCell(log.actorName),
+          buildCell(log.action),
+          buildCell(log.summary),
+        ])
+      );
+    });
+
+    sheets.push(buildWorksheet('سجل النشاط', logRows));
+  }
+
   const workbookXml = [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<?mso-application progid="Excel.Sheet"?>',
@@ -152,9 +196,7 @@ export function exportFundWorkbookToExcel(params: {
     '<Style ss:ID="Default" ss:Name="Normal"><Alignment ss:ReadingOrder="RightToLeft"/></Style>',
     '<Style ss:ID="Header"><Font ss:Bold="1"/><Interior ss:Color="#E2E8F0" ss:Pattern="Solid"/><Alignment ss:ReadingOrder="RightToLeft"/></Style>',
     '</Styles>',
-    buildWorksheet(`تحصيل ${selectedMonth}`, monthRows),
-    buildWorksheet('أفراد العائلة', memberRows),
-    buildWorksheet('سجل الدفعات الكامل', paymentRows),
+    ...sheets,
     '</Workbook>',
   ].join('');
 
@@ -164,9 +206,28 @@ export function exportFundWorkbookToExcel(params: {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.download = `family-fund-${selectedMonth}.xls`;
+  link.download = monthFilter ? `family-fund-${monthFilter}.xls` : `family-fund-full-${targetMonth}.xls`;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
   setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+/**
+ * Alias wrapper used by OperationsView for exporting the selected month + full ledger.
+ */
+export function exportFundWorkbookToExcel(params: {
+  fund: UserFund;
+  members: FamilyMember[];
+  payments: MonthlyPayment[];
+  selectedMonth: string;
+  activityLogs?: ActivityLogEntry[];
+}): void {
+  exportFundToExcel({
+    fund: params.fund,
+    members: params.members,
+    payments: params.payments,
+    activityLogs: params.activityLogs,
+    monthFilter: params.selectedMonth,
+  });
 }

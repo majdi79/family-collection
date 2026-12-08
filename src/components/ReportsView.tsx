@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Check, Copy, FileSpreadsheet, MessageCircle, Printer } from 'lucide-react';
-import { ActivityLog, FamilyMember, MonthlyPayment, UserFund } from '../types';
+import { ActivityLogEntry, FamilyMember, MonthlyPayment, UserFund } from '../types';
 import { exportFundToExcel } from '../utils/excel';
 import {
   addMonths,
@@ -25,7 +25,7 @@ interface ReportsViewProps {
   fund: UserFund;
   members: FamilyMember[];
   payments: MonthlyPayment[];
-  activityLogs: ActivityLog[];
+  activityLogs: ActivityLogEntry[];
   selectedMonth: string;
   canExportExcel: boolean;
   onNotify: (msg: string) => void;
@@ -600,8 +600,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 <FileSpreadsheet className="w-4 h-4 shrink-0" />
                 <span>
                   {mode === 'monthly'
-                    ? `تصدير شهر ${formatMonthArabic(singleMonth)} إلى Excel (.xlsx)`
-                    : 'تصدير السجل الكامل إلى Excel (.xlsx)'}
+                    ? `تصدير شهر ${formatMonthArabic(singleMonth)} إلى Excel (.xls)`
+                    : 'تصدير السجل الكامل إلى Excel (.xls)'}
                 </span>
               </button>
             )}

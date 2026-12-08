@@ -675,7 +675,9 @@ export default function App() {
               fund={activeFund}
               members={members}
               payments={payments}
+              activityLogs={activityLogs}
               selectedMonth={selectedMonth}
+              canExportExcel={permissions.canExportExcel}
               onNotify={showToast}
             />
           )}
