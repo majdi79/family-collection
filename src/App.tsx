@@ -452,8 +452,9 @@ export default function App() {
     }
   };
 
-  // Dedicated first-time Administrator Setup Route (/setup-admin)
-  if (currentPath === '/setup-admin' || currentPath === '/setup-admin/') {
+  // Dedicated first-time Administrator Setup Route (/admin-setup, plus /setup-admin alias)
+  const normalizedPath = currentPath.replace(/\/+$/, '') || '/';
+  if (normalizedPath === '/admin-setup' || normalizedPath === '/setup-admin') {
     return (
       <Suspense
         fallback={
@@ -499,7 +500,7 @@ export default function App() {
             setPasswordRecoveryMode(false);
             if (user) void loadWorkspaceData(user, true);
           }}
-          onOpenAdminSetup={() => navigateTo('/setup-admin')}
+          onOpenAdminSetup={() => navigateTo('/admin-setup')}
         />
       </Suspense>
     );

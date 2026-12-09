@@ -312,7 +312,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                     و <span className="font-mono font-semibold">ADMIN_BOOTSTRAP_SECRET</span>) في Vercel.
                   </li>
                   <li>
-                    افتح صفحة التهيئة الأولية <span className="font-mono font-semibold">/setup-admin</span>{' '}
+                    افتح صفحة التهيئة الأولية <span className="font-mono font-semibold">/admin-setup</span>{' '}
                     لإنشاء حساب مدير النظام الأول لمرة واحدة فقط.
                   </li>
                 </ol>
@@ -578,7 +578,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                       onClick={onOpenAdminSetup}
                       className="h-9 px-3 bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold rounded-lg cursor-pointer"
                     >
-                      فتح صفحة إعداد مدير النظام (/setup-admin)
+                      فتح صفحة إعداد مدير النظام (/admin-setup)
                     </button>
                   </div>
                 )}

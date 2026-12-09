@@ -144,8 +144,13 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 DECLARE
-  v_claimed BOOLEAN := FALSE;
+  v_row_count INTEGER := 0;
 BEGIN
+  -- Ensure singleton state row exists before acquiring exclusive row lock
+  INSERT INTO public.system_bootstrap_state (id, initialized)
+  VALUES ('main', FALSE)
+  ON CONFLICT (id) DO NOTHING;
+
   -- Serialize concurrent bootstrap attempts using row-level lock
   PERFORM 1 FROM public.system_bootstrap_state WHERE id = 'main' FOR UPDATE;
 
@@ -170,8 +175,8 @@ BEGIN
   SET initialized = TRUE, initialized_at = NOW(), updated_at = NOW()
   WHERE id = 'main' AND initialized = FALSE;
 
-  GET DIAGNOSTICS v_claimed = ROW_COUNT;
-  RETURN v_claimed;
+  GET DIAGNOSTICS v_row_count = ROW_COUNT;
+  RETURN v_row_count = 1;
 END;
 $$;
 

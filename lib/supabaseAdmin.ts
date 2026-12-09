@@ -553,17 +553,30 @@ export async function handleGetBootstrapStatus(): Promise<ApiResult> {
       status: 200,
       body: {
         serverReady: false,
+        migrationReady: false,
         initialized: false,
         secretConfigured,
       },
     };
   }
 
-  const initialized = await isSystemBootstrapped(adminClient);
+  const [{ data: stateRow, error: stateErr }, { count: existingAdmins }] = await Promise.all([
+    adminClient.from('system_bootstrap_state').select('initialized').eq('id', 'main').maybeSingle(),
+    adminClient
+      .from('profiles')
+      .select('id', { count: 'exact', head: true })
+      .eq('role', 'admin')
+      .eq('account_status', 'approved')
+      .eq('is_active', true),
+  ]);
+
+  const migrationReady = !stateErr;
+  const initialized = Boolean(stateRow?.initialized === true || (existingAdmins ?? 0) > 0);
   return {
     status: 200,
     body: {
       serverReady: true,
+      migrationReady,
       initialized,
       secretConfigured: initialized ? false : secretConfigured,
     },
@@ -642,35 +655,30 @@ export async function handleBootstrapAdmin(
   if (pwdErr) {
     return { status: 400, body: { error: pwdErr } };
   }
-  if (confirmPassword && password !== confirmPassword) {
+  if (!confirmPassword || password !== confirmPassword) {
     return { status: 400, body: { error: 'كلمتا المرور غير متطابقتين.' } };
   }
 
-  // Claim atomic database bootstrap lock
-  let lockClaimedViaRpc = false;
+  // Claim atomic database bootstrap lock (strictly required to prevent duplicate races)
   const { data: lockResult, error: lockErr } = await adminClient.rpc('claim_admin_bootstrap_lock');
   if (lockErr) {
-    // Fallback check when migration hasn't created the RPC yet, still refusing if admin exists
-    if (await isSystemBootstrapped(adminClient)) {
-      return {
-        status: 410,
-        body: { error: 'تمت تهيئة مدير النظام الأول مسبقاً وتم تعطيل هذه الصفحة نهائياً.' },
-      };
-    }
-  } else {
-    if (lockResult !== true) {
-      return {
-        status: 410,
-        body: { error: 'تمت تهيئة مدير النظام الأول مسبقاً وتم تعطيل هذه الصفحة نهائياً.' },
-      };
-    }
-    lockClaimedViaRpc = true;
+    return {
+      status: 503,
+      body: {
+        error:
+          'يلزم تنفيذ ملف الترحيل supabase_admin_setup_migration.sql (أو supabase_setup.sql) في Supabase SQL Editor لتفعيل القفل الذري للتهيئة قبل إنشاء مدير النظام الأول.',
+      },
+    };
+  }
+  if (lockResult !== true) {
+    return {
+      status: 410,
+      body: { error: 'تمت تهيئة مدير النظام الأول مسبقاً وتم تعطيل هذه الصفحة نهائياً.' },
+    };
   }
 
-  const releaseLockIfNeeded = async () => {
-    if (lockClaimedViaRpc) {
-      await adminClient.rpc('release_admin_bootstrap_lock');
-    }
+  const releaseLock = async () => {
+    await adminClient.rpc('release_admin_bootstrap_lock');
   };
 
   const authEmail = phoneToAuthEmailServer(normalizedPhone);
@@ -692,7 +700,7 @@ export async function handleBootstrapAdmin(
   });
 
   if (createErr || !created?.user) {
-    await releaseLockIfNeeded();
+    await releaseLock();
     const msg = createErr?.message?.toLowerCase() || '';
     if (msg.includes('already') || msg.includes('registered') || msg.includes('exists')) {
       return { status: 409, body: { error: 'رقم الجوال هذا مسجل بالفعل في النظام.' } };
@@ -704,32 +712,34 @@ export async function handleBootstrapAdmin(
   }
 
   const nowIso = new Date().toISOString();
-  const { error: upsertErr } = await adminClient.from('profiles').upsert(
-    {
-      id: created.user.id,
-      username: normalizedPhone,
-      email: authEmail,
-      full_name: fullName,
-      phone: normalizedPhone,
-      role: 'admin',
-      account_status: 'approved',
-      is_active: true,
-      approved_at: nowIso,
-      status_reason: 'Initial administrator initialized securely',
-      must_change_password: false,
-    },
-    { onConflict: 'id' }
-  );
+  const { data: savedProfile, error: upsertErr } = await adminClient
+    .from('profiles')
+    .upsert(
+      {
+        id: created.user.id,
+        username: normalizedPhone,
+        email: authEmail,
+        full_name: fullName,
+        phone: normalizedPhone,
+        role: 'admin',
+        account_status: 'approved',
+        is_active: true,
+        approved_at: nowIso,
+        status_reason: 'Initial administrator initialized securely',
+        must_change_password: false,
+      },
+      { onConflict: 'id' }
+    )
+    .select(PROFILE_SELECT_FIELDS)
+    .single();
 
   if (upsertErr) {
     await adminClient.auth.admin.deleteUser(created.user.id);
-    await releaseLockIfNeeded();
+    await releaseLock();
     return { status: 500, body: { error: `تعذّر حفظ ملف المدير: ${upsertErr.message}` } };
   }
 
-  if (lockClaimedViaRpc) {
-    await adminClient.rpc('finalize_admin_bootstrap_lock', { p_admin_id: created.user.id });
-  }
+  await adminClient.rpc('finalize_admin_bootstrap_lock', { p_admin_id: created.user.id });
 
   await logAdminActivity(
     adminClient,
@@ -747,6 +757,17 @@ export async function handleBootstrapAdmin(
       initialized: true,
       phone: normalizedPhone,
       username: normalizedPhone,
+      user: savedProfile ?? {
+        id: created.user.id,
+        username: normalizedPhone,
+        email: authEmail,
+        full_name: fullName,
+        phone: normalizedPhone,
+        role: 'admin',
+        account_status: 'approved',
+        is_active: true,
+        must_change_password: false,
+      },
       message:
         'تمت تهيئة حساب مدير النظام الأول بنجاح وتم تعطيل صفحة الإعداد الأولي نهائياً. يمكنك تسجيل الدخول الآن.',
     },

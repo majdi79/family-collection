@@ -59,7 +59,12 @@ export const AdminSetupView: React.FC<AdminSetupViewProps> = ({ onGoToLogin }) =
       })
       .catch(() => {
         if (active) {
-          setStatus({ serverReady: false, initialized: false, secretConfigured: false });
+          setStatus({
+            serverReady: false,
+            migrationReady: false,
+            initialized: false,
+            secretConfigured: false,
+          });
         }
       })
       .finally(() => {
@@ -123,7 +128,12 @@ export const AdminSetupView: React.FC<AdminSetupViewProps> = ({ onGoToLogin }) =
       setPassword('');
       setConfirmPassword('');
       setBootstrapSecret('');
-      setStatus({ serverReady: true, initialized: true, secretConfigured: true });
+      setStatus({
+        serverReady: true,
+        migrationReady: true,
+        initialized: true,
+        secretConfigured: true,
+      });
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'تعذّر إتمام تهيئة مدير النظام. تحقق من البيانات.'
@@ -242,7 +252,7 @@ export const AdminSetupView: React.FC<AdminSetupViewProps> = ({ onGoToLogin }) =
                 الانتقال إلى تسجيل الدخول
               </button>
             </div>
-          ) : !isSupabaseConfigured || !status?.serverReady || !status?.secretConfigured ? (
+          ) : !isSupabaseConfigured || !status?.serverReady || !status?.migrationReady || !status?.secretConfigured ? (
             <div className="space-y-5">
               <div className="flex items-start gap-3">
                 <div className="w-12 h-12 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center shrink-0">
@@ -250,20 +260,23 @@ export const AdminSetupView: React.FC<AdminSetupViewProps> = ({ onGoToLogin }) =
                 </div>
                 <div className="space-y-1">
                   <h1 className="text-xl font-extrabold font-display text-slate-900">
-                    إعدادات الخادم غير مكتملة بعد
+                    {status?.serverReady && !status?.migrationReady
+                      ? 'يلزم تنفيذ سكربت تهيئة قاعدة البيانات أولاً'
+                      : 'إعدادات الخادم غير مكتملة بعد'}
                   </h1>
                   <p className="text-sm text-slate-600 leading-relaxed">
-                    لتشغيل صفحة تهيئة مدير النظام الأول بأمان، يجب تهيئة متغيرات الخادم التالية في
-                    بيئة الاستضافة (Vercel أو ملف <code className="font-mono">.env</code>):
+                    لتشغيل صفحة إعداد مدير النظام الأول (<code className="font-mono">/admin-setup</code>)
+                    بأمان وبقفل ذري في قاعدة البيانات، استكمل الخطوات التالية:
                   </p>
                 </div>
               </div>
 
               <ol className="list-decimal pr-5 space-y-2 text-xs text-slate-700 leading-relaxed bg-slate-50 border border-slate-200 rounded-xl p-4">
                 <li>
-                  نفّذ ملف <code className="font-mono font-semibold">supabase_setup.sql</code>{' '}
-                  (أو <code className="font-mono font-semibold">supabase_admin_setup_migration.sql</code>{' '}
-                  لقاعدة قائمة) في <strong>Supabase SQL Editor</strong>.
+                  نفّذ ملف <code className="font-mono font-semibold">supabase_admin_setup_migration.sql</code>{' '}
+                  (أو <code className="font-mono font-semibold">supabase_setup.sql</code> للتثبيت الجديد)
+                  في <strong>Supabase SQL Editor</strong> لإنشاء جدول القفل الذري{' '}
+                  <code className="font-mono">system_bootstrap_state</code>.
                 </li>
                 <li>
                   أضف متغيرات المتصفح: <code className="font-mono font-semibold">VITE_SUPABASE_URL</code>{' '}
@@ -273,9 +286,9 @@ export const AdminSetupView: React.FC<AdminSetupViewProps> = ({ onGoToLogin }) =
                   أضف متغيرات الخادم السرية (بدون بادئة <code className="font-mono">VITE_</code>):{' '}
                   <code className="font-mono font-semibold">SUPABASE_URL</code> و{' '}
                   <code className="font-mono font-semibold">SUPABASE_SERVICE_ROLE_KEY</code> و{' '}
-                  <code className="font-mono font-semibold">ADMIN_BOOTSTRAP_SECRET</code>.
+                  <code className="font-mono font-semibold">ADMIN_BOOTSTRAP_SECRET</code> (16 حرفاً على الأقل).
                 </li>
-                <li>أعد نشر التطبيق ثم حدّث هذه الصفحة لإتمام إنشاء حساب المدير الأول.</li>
+                <li>أعد نشر التطبيق على Vercel ثم حدّث هذه الصفحة لإتمام إنشاء حساب المدير الأول.</li>
               </ol>
 
               <button
@@ -522,7 +535,7 @@ export const AdminSetupView: React.FC<AdminSetupViewProps> = ({ onGoToLogin }) =
       <footer className="border-t border-slate-200 bg-white">
         <div className="max-w-5xl mx-auto px-6 py-4 text-xs text-slate-500 flex flex-wrap items-center justify-between gap-2">
           <span>صندوق العائلة · تهيئة مدير النظام الأول</span>
-          <span>مسار لمرة واحدة (/setup-admin) · محمي بقفل ذري في PostgreSQL</span>
+          <span>مسار لمرة واحدة (/admin-setup) · محمي بقفل ذري في PostgreSQL</span>
         </div>
       </footer>
     </div>

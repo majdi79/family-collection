@@ -1180,6 +1180,7 @@ async function callAuthenticatedApi<T>(
 
 export interface BootstrapStatus {
   serverReady: boolean;
+  migrationReady: boolean;
   initialized: boolean;
   secretConfigured: boolean;
 }
@@ -1193,12 +1194,14 @@ export async function fetchBootstrapStatus(): Promise<BootstrapStatus> {
   if (!response.ok) {
     return {
       serverReady: false,
+      migrationReady: false,
       initialized: false,
       secretConfigured: false,
     };
   }
   return {
     serverReady: json.serverReady === true,
+    migrationReady: json.migrationReady === true,
     initialized: json.initialized === true,
     secretConfigured: json.secretConfigured === true,
   };
