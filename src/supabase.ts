@@ -795,7 +795,13 @@ export async function updateFundSettings(
   }
 }
 
-export async function fetchAllFundData(displayUsername: string): Promise<{
+export async function fetchAllFundData(
+  displayUsername: string,
+  scope?: {
+    isPersonalScopeOnly?: boolean;
+    linkedMemberId?: string | null;
+  }
+): Promise<{
   fund: UserFund;
   members: FamilyMember[];
   payments: MonthlyPayment[];
@@ -803,6 +809,59 @@ export async function fetchAllFundData(displayUsername: string): Promise<{
   activityLogs: ActivityLogEntry[];
 }> {
   const client = requireClient();
+
+  if (scope?.isPersonalScopeOnly) {
+    const fund = await fetchFundSettings(displayUsername);
+    const linkedMemberId = scope.linkedMemberId?.trim() || null;
+
+    if (!linkedMemberId) {
+      return {
+        fund,
+        members: [],
+        payments: [],
+        attachments: [],
+        activityLogs: [],
+      };
+    }
+
+    const [membersRes, paymentsRes, attachmentsRes] = await Promise.all([
+      client.from('family_members').select('*').eq('id', linkedMemberId),
+      client
+        .from('monthly_payments')
+        .select('*')
+        .eq('member_id', linkedMemberId)
+        .order('month_key', { ascending: false }),
+      client
+        .from('payment_attachments')
+        .select('*')
+        .eq('member_id', linkedMemberId)
+        .order('created_at', { ascending: false }),
+    ]);
+
+    if (membersRes.error) {
+      throw new Error(`تعذّر تحميل بيانات سجلك العائلي: ${membersRes.error.message}`);
+    }
+    if (paymentsRes.error) {
+      throw new Error(`تعذّر تحميل سجل دفعاتك الشهرية: ${paymentsRes.error.message}`);
+    }
+    if (attachmentsRes.error) {
+      throw new Error(`تعذّر تحميل سجل مرفقاتك: ${attachmentsRes.error.message}`);
+    }
+
+    return {
+      fund,
+      members: (membersRes.data ?? [])
+        .map((r) => mapMemberRow(r as Record<string, unknown>))
+        .filter((m) => m.id === linkedMemberId),
+      payments: (paymentsRes.data ?? [])
+        .map((r) => mapPaymentRow(r as Record<string, unknown>))
+        .filter((p) => p.memberId === linkedMemberId),
+      attachments: (attachmentsRes.data ?? [])
+        .map((r) => mapAttachmentRow(r as Record<string, unknown>))
+        .filter((a) => a.memberId === linkedMemberId),
+      activityLogs: [],
+    };
+  }
 
   const [fund, membersRes, paymentsRes, attachmentsRes, logsRes] = await Promise.all([
     fetchFundSettings(displayUsername),

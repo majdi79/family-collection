@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Check, Copy, MessageCircle, Printer, X } from 'lucide-react';
+import { Check, Copy, FileSpreadsheet, MessageCircle, Printer, X } from 'lucide-react';
 import { FamilyMember, MonthlyPayment, UserFund } from '../types';
 import {
   addMonths,
@@ -20,6 +20,7 @@ interface MemberStatementModalProps {
   fund: UserFund;
   payments: MonthlyPayment[];
   initialMonth: string;
+  canExportExcel?: boolean;
   onClose: () => void;
   onNotify: (msg: string) => void;
 }
@@ -29,6 +30,7 @@ export const MemberStatementModal: React.FC<MemberStatementModalProps> = ({
   fund,
   payments,
   initialMonth,
+  canExportExcel = true,
   onClose,
   onNotify,
 }) => {
@@ -36,6 +38,7 @@ export const MemberStatementModal: React.FC<MemberStatementModalProps> = ({
   const [fromMonth, setFromMonth] = useState(addMonths(initialMonth || currentMonth, -2));
   const [toMonth, setToMonth] = useState(initialMonth || currentMonth);
   const [copied, setCopied] = useState(false);
+  const [exportingExcel, setExportingExcel] = useState(false);
 
   const paymentByMonth = useMemo(() => {
     const map = new Map<string, MonthlyPayment>();
@@ -316,6 +319,34 @@ export const MemberStatementModal: React.FC<MemberStatementModalProps> = ({
             {copied ? <Check className="w-4 h-4 text-emerald-700" /> : <Copy className="w-4 h-4" />}
             <span>{copied ? 'تم النسخ' : 'نسخ النص'}</span>
           </button>
+          {canExportExcel && (
+            <button
+              type="button"
+              disabled={exportingExcel}
+              onClick={async () => {
+                setExportingExcel(true);
+                try {
+                  const { exportPersonalMemberToExcel } = await import('../utils/excel');
+                  exportPersonalMemberToExcel({
+                    fund,
+                    member,
+                    payments: payments.filter((p) => p.memberId === member.id),
+                    fromMonth,
+                    toMonth,
+                  });
+                  onNotify('تم تصدير السجل إلى Excel بنجاح.');
+                } catch {
+                  onNotify('تعذّر تصدير ملف Excel. يرجى المحاولة مجدداً.');
+                } finally {
+                  setExportingExcel(false);
+                }
+              }}
+              className="h-11 px-4 bg-teal-50 hover:bg-teal-100 disabled:opacity-60 border border-teal-200 text-teal-900 text-sm font-semibold rounded-xl inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <FileSpreadsheet className="w-4 h-4 shrink-0" />
+              <span>{exportingExcel ? 'جارٍ التصدير...' : 'تصدير Excel'}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => window.print()}

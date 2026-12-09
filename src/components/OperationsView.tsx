@@ -198,10 +198,16 @@ export const OperationsView: React.FC<OperationsViewProps> = ({
           <div>
             <h2 className="text-lg font-bold font-display text-slate-900 flex items-center gap-2">
               <Database className="w-5 h-5 text-teal-700" />
-              <span>التصدير والنسخ الاحتياطي والترحيل</span>
+              <span>
+                {permissions.isPersonalScopeOnly
+                  ? 'تصدير سجلي الشخصي ومرفقاتي'
+                  : 'التصدير والنسخ الاحتياطي والترحيل'}
+              </span>
             </h2>
             <p className="text-xs text-slate-500 mt-1">
-              جميع السجلات محفوظة بشكل دائم في قاعدة بيانات Supabase PostgreSQL.
+              {permissions.isPersonalScopeOnly
+                ? 'يمكنك تصدير سجلك الشخصي والاطلاع على مرفقاتك فقط، دون الوصول إلى تقارير أو سجلات بقية المستخدمين.'
+                : 'جميع السجلات محفوظة بشكل دائم في قاعدة بيانات Supabase PostgreSQL.'}
             </p>
           </div>
           <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-50 text-teal-800 text-xs font-semibold whitespace-nowrap self-start">
@@ -228,20 +234,44 @@ export const OperationsView: React.FC<OperationsViewProps> = ({
           {permissions.canExportExcel && (
             <button
               type="button"
-              disabled={exportingExcel}
+              disabled={
+                exportingExcel ||
+                (permissions.isPersonalScopeOnly &&
+                  (!currentProfile?.linkedMemberId ||
+                    !members.some((m) => m.id === currentProfile.linkedMemberId)))
+              }
               onClick={async () => {
                 setExportingExcel(true);
                 setOpError(null);
                 try {
-                  const { exportFundWorkbookToExcel } = await import('../utils/excel');
-                  exportFundWorkbookToExcel({
-                    fund,
-                    members,
-                    payments,
-                    selectedMonth,
-                    activityLogs,
-                  });
-                  onNotify('تم تصدير ملف Excel بنجاح.');
+                  if (permissions.isPersonalScopeOnly || !permissions.canExportAllRecords) {
+                    const ownMember = currentProfile?.linkedMemberId
+                      ? members.find((m) => m.id === currentProfile.linkedMemberId) || null
+                      : null;
+                    if (!ownMember) {
+                      setOpError('لا يوجد سجل عائلي مربوط بحسابك حالياً لتصديره.');
+                      return;
+                    }
+                    const { exportPersonalMemberToExcel } = await import('../utils/excel');
+                    exportPersonalMemberToExcel({
+                      fund,
+                      member: ownMember,
+                      payments: payments.filter((p) => p.memberId === ownMember.id),
+                      fromMonth: ownMember.startMonth,
+                      toMonth: selectedMonth,
+                    });
+                    onNotify('تم تصدير سجلك الشخصي إلى Excel بنجاح.');
+                  } else {
+                    const { exportFundWorkbookToExcel } = await import('../utils/excel');
+                    exportFundWorkbookToExcel({
+                      fund,
+                      members,
+                      payments,
+                      selectedMonth,
+                      activityLogs,
+                    });
+                    onNotify('تم تصدير ملف Excel بنجاح.');
+                  }
                 } catch {
                   setOpError('تعذّر تصدير ملف Excel. يرجى المحاولة مجدداً.');
                 } finally {
@@ -251,7 +281,13 @@ export const OperationsView: React.FC<OperationsViewProps> = ({
               className="h-10 px-4 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
             >
               <FileSpreadsheet className="w-4 h-4" />
-              <span>{exportingExcel ? 'جارٍ التصدير...' : 'تصدير إلى Excel (.xls)'}</span>
+              <span>
+                {exportingExcel
+                  ? 'جارٍ التصدير...'
+                  : permissions.isPersonalScopeOnly
+                    ? 'تصدير سجلي الشخصي إلى Excel (.xls)'
+                    : 'تصدير إلى Excel (.xls)'}
+              </span>
             </button>
           )}
 
@@ -323,7 +359,11 @@ export const OperationsView: React.FC<OperationsViewProps> = ({
         <div>
           <h3 className="text-base font-bold font-display text-slate-900 flex items-center gap-2">
             <Paperclip className="w-4 h-4 text-teal-700" />
-            <span>مرفقات وإيصالات الصندوق ({attachments.length})</span>
+            <span>
+              {permissions.isPersonalScopeOnly
+                ? `مرفقاتي وإيصالاتي (${attachments.length})`
+                : `مرفقات وإيصالات الصندوق (${attachments.length})`}
+            </span>
           </h3>
           <p className="text-xs text-slate-500 mt-0.5">
             ملفات محفوظة داخل حاوية خاصة في Supabase Storage وتُفتح عبر روابط موقّتة.

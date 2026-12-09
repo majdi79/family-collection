@@ -331,7 +331,11 @@ export default function App() {
         }
 
         const displayName = extractDisplayUsername(authUser, userProfile);
-        const data = await fetchAllFundData(displayName);
+        const rolePerms = getRolePermissions(userProfile.role);
+        const data = await fetchAllFundData(displayName, {
+          isPersonalScopeOnly: rolePerms.isPersonalScopeOnly,
+          linkedMemberId: userProfile.linkedMemberId ?? null,
+        });
         setFund(data.fund);
         setMembers(data.members);
         setPayments(data.payments);
@@ -394,19 +398,45 @@ export default function App() {
     [forcedNewPassword]
   );
 
+  // Defense-in-depth personal scoping for member role (strictly linked_member_id only)
+  const linkedMemberId = profile?.linkedMemberId ?? null;
+
+  const scopedMembers = useMemo(() => {
+    if (!permissions.isPersonalScopeOnly) return members;
+    if (!linkedMemberId) return [];
+    return members.filter((m) => m.id === linkedMemberId);
+  }, [permissions.isPersonalScopeOnly, linkedMemberId, members]);
+
+  const scopedPayments = useMemo(() => {
+    if (!permissions.isPersonalScopeOnly) return payments;
+    if (!linkedMemberId) return [];
+    return payments.filter((p) => p.memberId === linkedMemberId);
+  }, [permissions.isPersonalScopeOnly, linkedMemberId, payments]);
+
+  const scopedAttachments = useMemo(() => {
+    if (!permissions.isPersonalScopeOnly) return attachments;
+    if (!linkedMemberId) return [];
+    return attachments.filter((a) => a.memberId === linkedMemberId);
+  }, [permissions.isPersonalScopeOnly, linkedMemberId, attachments]);
+
+  const scopedActivityLogs = useMemo(
+    () => (permissions.isPersonalScopeOnly ? [] : activityLogs),
+    [permissions.isPersonalScopeOnly, activityLogs]
+  );
+
   // Count unpaid/partial members for selected month
   const pendingCount = useMemo(() => {
     const paymentMap = new Map<string, MonthlyPayment>();
-    payments.forEach((p) => {
+    scopedPayments.forEach((p) => {
       if (p.monthKey === selectedMonth) paymentMap.set(p.memberId, p);
     });
-    return members.reduce((count, m) => {
+    return scopedMembers.reduce((count, m) => {
       const p = paymentMap.get(m.id);
       if (!isMemberApplicableForMonth(m, selectedMonth, p)) return count;
       const resolved = resolveMemberMonthEntry(m, selectedMonth, p);
       return resolved.remainingAmount > 0 ? count + 1 : count;
     }, 0);
-  }, [members, payments, selectedMonth]);
+  }, [scopedMembers, scopedPayments, selectedMonth]);
 
   const handleVerifyMfaChallenge = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -996,6 +1026,23 @@ export default function App() {
     ? allNavItems.filter((item) => item.id !== 'reminders')
     : allNavItems;
 
+  const getTabMeta = (tabId: ActiveTab) => {
+    if (!permissions.isPersonalScopeOnly) return TAB_META[tabId];
+    if (tabId === 'ledger') {
+      return { label: 'اشتراكي الشهري', shortLabel: 'اشتراكي', title: 'اشتراكي الشهري' };
+    }
+    if (tabId === 'members') {
+      return { label: 'بيانات سجلي', shortLabel: 'سجلي', title: 'بيانات سجلي العائلي' };
+    }
+    if (tabId === 'reports') {
+      return { label: 'تقريري الشخصي', shortLabel: 'تقريري', title: 'تقريري الشخصي والتصدير' };
+    }
+    if (tabId === 'operations') {
+      return { label: 'التصدير والمرفقات', shortLabel: 'المرفقات', title: 'تصدير سجلي ومرفقاتي' };
+    }
+    return TAB_META[tabId];
+  };
+
   const effectiveTab: ActiveTab = navItems.some((item) => item.id === activeTab)
     ? activeTab
     : 'ledger';
@@ -1026,7 +1073,7 @@ export default function App() {
               >
                 <span className="flex items-center gap-3">
                   <Icon className={`w-5 h-5 ${isActive ? 'text-teal-700' : 'text-slate-400'}`} />
-                  <span>{TAB_META[id].label}</span>
+                  <span>{getTabMeta(id).label}</span>
                 </span>
                 {id === 'reminders' && pendingCount > 0 && (
                   <span className="text-xs font-mono font-semibold tabular-nums text-red-700">
@@ -1079,13 +1126,17 @@ export default function App() {
             <div className="min-w-0">
               <h1 className="text-base lg:text-lg font-bold font-display text-slate-900 truncate">
                 <span className="lg:hidden">{activeFund.fundName}</span>
-                <span className="hidden lg:inline">{TAB_META[effectiveTab].title}</span>
+                <span className="hidden lg:inline">{getTabMeta(effectiveTab).title}</span>
               </h1>
             </div>
 
             <div className="hidden lg:flex items-center gap-2 text-xs text-slate-500 whitespace-nowrap">
-              <span>{members.filter((m) => m.isActive).length} فرد نشط</span>
-              <span aria-hidden="true">·</span>
+              {!permissions.isPersonalScopeOnly && (
+                <>
+                  <span>{scopedMembers.filter((m) => m.isActive).length} فرد نشط</span>
+                  <span aria-hidden="true">·</span>
+                </>
+              )}
               <span>{FIXED_CURRENCY_LABEL}</span>
               {profile && (
                 <>
@@ -1138,9 +1189,9 @@ export default function App() {
           {permissions.isPersonalScopeOnly && !dataLoading && (
             <div className="bg-teal-50/80 border border-teal-200 rounded-xl px-4 py-3 text-xs text-teal-900 flex flex-wrap items-center justify-between gap-2 no-print">
               <span>
-                <strong>نطاق الوصول الشخصي (عضو عائلة):</strong> يعرض هذا الحساب سجلك العائلي
-                المربوط والمعتمد من قِبل مدير النظام فقط.
-                {members.length === 0 &&
+                <strong>نطاق الوصول الشخصي (عضو عائلة):</strong> يمكنك الاطلاع على تقريرك وسجلك
+                الشخصي المربوط وتصدير سجلك فقط، ولا تشمل صلاحياتك الاطلاع على تقارير بقية المستخدمين.
+                {scopedMembers.length === 0 &&
                   ' إذا لم يظهر سجلك بعد، تواصل مع مدير النظام لربط حسابك بسجلك العائلي المعتمد.'}
               </span>
             </div>
@@ -1166,8 +1217,8 @@ export default function App() {
           {effectiveTab === 'ledger' && (
             <LedgerView
               fund={activeFund}
-              members={members}
-              payments={payments}
+              members={scopedMembers}
+              payments={scopedPayments}
               selectedMonth={selectedMonth}
               loading={dataLoading}
               canManageMembers={permissions.canManageMembers}
@@ -1195,8 +1246,8 @@ export default function App() {
             {effectiveTab === 'members' && (
               <MembersView
                 fund={activeFund}
-                members={members}
-                payments={payments}
+                members={scopedMembers}
+                payments={scopedPayments}
                 canManageMembers={permissions.canManageMembers}
                 onOpenAddMember={() => {
                   setEditingMember(null);
@@ -1213,8 +1264,8 @@ export default function App() {
             {effectiveTab === 'reminders' && (
               <RemindersView
                 fund={activeFund}
-                members={members}
-                payments={payments}
+                members={scopedMembers}
+                payments={scopedPayments}
                 selectedMonth={selectedMonth}
                 canSendReminders={permissions.canSendReminders}
                 canEditFundSettings={permissions.canEditFundSettings}
@@ -1232,11 +1283,14 @@ export default function App() {
             {effectiveTab === 'reports' && (
               <ReportsView
                 fund={activeFund}
-                members={members}
-                payments={payments}
-                activityLogs={activityLogs}
+                members={scopedMembers}
+                payments={scopedPayments}
+                activityLogs={scopedActivityLogs}
                 selectedMonth={selectedMonth}
                 canExportExcel={permissions.canExportExcel}
+                canViewGroupReports={permissions.canViewGroupReports}
+                isPersonalScopeOnly={permissions.isPersonalScopeOnly}
+                linkedMemberId={linkedMemberId}
                 onNotify={showToast}
               />
             )}
@@ -1244,10 +1298,10 @@ export default function App() {
             {effectiveTab === 'operations' && (
               <OperationsView
                 fund={activeFund}
-                members={members}
-                payments={payments}
-                attachments={attachments}
-                activityLogs={activityLogs}
+                members={scopedMembers}
+                payments={scopedPayments}
+                attachments={scopedAttachments}
+                activityLogs={scopedActivityLogs}
                 selectedMonth={selectedMonth}
                 currentProfile={profile}
                 permissions={permissions}
@@ -1288,7 +1342,7 @@ export default function App() {
                   )}
                 </div>
                 <span className="text-[11px] leading-none whitespace-nowrap">
-                  {TAB_META[id].shortLabel}
+                  {getTabMeta(id).shortLabel}
                 </span>
               </button>
             );
@@ -1316,7 +1370,7 @@ export default function App() {
           <PaymentModal
             entry={paymentModalEntry}
             currency={activeFund.currency}
-            attachments={attachments}
+            attachments={scopedAttachments}
             canRecordPayments={permissions.canRecordPayments}
             canUploadAttachments={permissions.canUploadAttachments}
             canDeleteAttachments={permissions.canDeleteAttachments}
@@ -1330,10 +1384,15 @@ export default function App() {
 
         {statementMember && (
           <MemberStatementModal
-            member={statementMember}
+            member={
+              permissions.isPersonalScopeOnly
+                ? scopedMembers.find((m) => m.id === statementMember.id) || null
+                : statementMember
+            }
             fund={activeFund}
-            payments={payments}
+            payments={scopedPayments}
             initialMonth={selectedMonth}
+            canExportExcel={permissions.canExportExcel}
             onClose={() => setStatementMember(null)}
             onNotify={showToast}
           />

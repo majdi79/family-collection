@@ -3,6 +3,7 @@ import { AccountStatus, UserRole } from '../types';
 export interface RolePermissions {
   canViewAll: boolean;
   isPersonalScopeOnly: boolean;
+  canViewGroupReports: boolean;
   canManageMembers: boolean;
   canRecordPayments: boolean;
   canSendReminders: boolean;
@@ -14,6 +15,8 @@ export interface RolePermissions {
   canBackupAndRestore: boolean;
   canMigrateLocalData: boolean;
   canExportExcel: boolean;
+  canExportAllRecords: boolean;
+  canExportOwnRecord: boolean;
 }
 
 export const ALL_USER_ROLES: UserRole[] = ['admin', 'supervisor', 'member', 'viewer'];
@@ -36,7 +39,7 @@ export const ROLE_LABELS: Record<UserRole, string> = {
 export const ROLE_DESCRIPTIONS: Record<UserRole, string> = {
   admin: 'إدارة كاملة للنظام: الأفراد، التحصيل، الإعدادات، المرفقات، إدارة المستخدمين، والنسخ الاحتياطي.',
   supervisor: 'إدارة السجلات المالية المصرح بها وأفراد العائلة والمرفقات والتذكيرات والتصدير.',
-  member: 'الاطلاع على السجلات الشخصية المصرح بها فقط (اشتراكاته ودفعاته ومرفقاته).',
+  member: 'الاطلاع على تقريره وسجله الشخصي وتصدير سجله فقط، دون صلاحية الاطلاع على تقارير أو سجلات بقية المستخدمين.',
   viewer: 'عرض السجلات والتقارير والكشوفات والمرفقات وسجل النشاط للقراءة فقط دون تعديل أو حذف.',
 };
 
@@ -72,6 +75,7 @@ export function getRolePermissions(role: UserRole | null | undefined): RolePermi
     return {
       canViewAll: true,
       isPersonalScopeOnly: false,
+      canViewGroupReports: true,
       canManageMembers: true,
       canRecordPayments: true,
       canSendReminders: true,
@@ -83,6 +87,8 @@ export function getRolePermissions(role: UserRole | null | undefined): RolePermi
       canBackupAndRestore: true,
       canMigrateLocalData: true,
       canExportExcel: true,
+      canExportAllRecords: true,
+      canExportOwnRecord: true,
     };
   }
 
@@ -90,6 +96,7 @@ export function getRolePermissions(role: UserRole | null | undefined): RolePermi
     return {
       canViewAll: true,
       isPersonalScopeOnly: false,
+      canViewGroupReports: true,
       canManageMembers: true,
       canRecordPayments: true,
       canSendReminders: true,
@@ -101,6 +108,8 @@ export function getRolePermissions(role: UserRole | null | undefined): RolePermi
       canBackupAndRestore: false,
       canMigrateLocalData: true,
       canExportExcel: true,
+      canExportAllRecords: true,
+      canExportOwnRecord: true,
     };
   }
 
@@ -108,6 +117,7 @@ export function getRolePermissions(role: UserRole | null | undefined): RolePermi
     return {
       canViewAll: false,
       isPersonalScopeOnly: true,
+      canViewGroupReports: false,
       canManageMembers: false,
       canRecordPayments: false,
       canSendReminders: false,
@@ -119,6 +129,8 @@ export function getRolePermissions(role: UserRole | null | undefined): RolePermi
       canBackupAndRestore: false,
       canMigrateLocalData: false,
       canExportExcel: true,
+      canExportAllRecords: false,
+      canExportOwnRecord: true,
     };
   }
 
@@ -126,6 +138,7 @@ export function getRolePermissions(role: UserRole | null | undefined): RolePermi
   return {
     canViewAll: true,
     isPersonalScopeOnly: false,
+    canViewGroupReports: true,
     canManageMembers: false,
     canRecordPayments: false,
     canSendReminders: false,
@@ -137,5 +150,7 @@ export function getRolePermissions(role: UserRole | null | undefined): RolePermi
     canBackupAndRestore: false,
     canMigrateLocalData: false,
     canExportExcel: true,
+    canExportAllRecords: true,
+    canExportOwnRecord: true,
   };
 }
