@@ -36,7 +36,6 @@ import {
   UserProfile,
   UserRole,
 } from '../types';
-import { exportFundWorkbookToExcel } from '../utils/excel';
 import { ROLE_LABELS, RolePermissions } from '../utils/permissions';
 
 interface OperationsViewProps {
@@ -104,6 +103,7 @@ export const OperationsView: React.FC<OperationsViewProps> = ({
 
   // Backup / Restore / Migration state
   const [backingUp, setBackingUp] = useState(false);
+  const [exportingExcel, setExportingExcel] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [migrating, setMigrating] = useState(false);
   const [opError, setOpError] = useState<string | null>(null);
@@ -335,14 +335,30 @@ export const OperationsView: React.FC<OperationsViewProps> = ({
           {permissions.canExportExcel && (
             <button
               type="button"
-              onClick={() => {
-                exportFundWorkbookToExcel({ fund, members, payments, selectedMonth });
-                onNotify('تم تصدير ملف Excel بنجاح.');
+              disabled={exportingExcel}
+              onClick={async () => {
+                setExportingExcel(true);
+                setOpError(null);
+                try {
+                  const { exportFundWorkbookToExcel } = await import('../utils/excel');
+                  exportFundWorkbookToExcel({
+                    fund,
+                    members,
+                    payments,
+                    selectedMonth,
+                    activityLogs,
+                  });
+                  onNotify('تم تصدير ملف Excel بنجاح.');
+                } catch {
+                  setOpError('تعذّر تصدير ملف Excel. يرجى المحاولة مجدداً.');
+                } finally {
+                  setExportingExcel(false);
+                }
               }}
-              className="h-10 px-4 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+              className="h-10 px-4 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
             >
               <FileSpreadsheet className="w-4 h-4" />
-              <span>تصدير إلى Excel (.xls)</span>
+              <span>{exportingExcel ? 'جارٍ التصدير...' : 'تصدير إلى Excel (.xls)'}</span>
             </button>
           )}
 

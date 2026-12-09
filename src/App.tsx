@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { User } from '@supabase/supabase-js';
 import {
   AlertTriangle,
@@ -14,15 +14,36 @@ import {
   Users,
 } from 'lucide-react';
 import { LedgerView } from './components/LedgerView';
-import { LoginView } from './components/LoginView';
-import { MemberModal } from './components/MemberModal';
-import { MemberStatementModal } from './components/MemberStatementModal';
-import { MembersView } from './components/MembersView';
-import { OperationsView } from './components/OperationsView';
-import { PaymentModal } from './components/PaymentModal';
-import { RemindersView } from './components/RemindersView';
-import { ReportsView } from './components/ReportsView';
-import { SettingsModal } from './components/SettingsModal';
+
+const LoginView = lazy(() =>
+  import('./components/LoginView').then((m) => ({ default: m.LoginView }))
+);
+const MembersView = lazy(() =>
+  import('./components/MembersView').then((m) => ({ default: m.MembersView }))
+);
+const RemindersView = lazy(() =>
+  import('./components/RemindersView').then((m) => ({ default: m.RemindersView }))
+);
+const ReportsView = lazy(() =>
+  import('./components/ReportsView').then((m) => ({ default: m.ReportsView }))
+);
+const OperationsView = lazy(() =>
+  import('./components/OperationsView').then((m) => ({ default: m.OperationsView }))
+);
+const MemberModal = lazy(() =>
+  import('./components/MemberModal').then((m) => ({ default: m.MemberModal }))
+);
+const PaymentModal = lazy(() =>
+  import('./components/PaymentModal').then((m) => ({ default: m.PaymentModal }))
+);
+const MemberStatementModal = lazy(() =>
+  import('./components/MemberStatementModal').then((m) => ({
+    default: m.MemberStatementModal,
+  }))
+);
+const SettingsModal = lazy(() =>
+  import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
+);
 import {
   createAttachmentSignedUrl,
   createMember,
@@ -268,13 +289,24 @@ export default function App() {
 
   if (!user || passwordRecoveryMode) {
     return (
-      <LoginView
-        passwordRecoveryMode={passwordRecoveryMode}
-        onRecoveryComplete={() => {
-          setPasswordRecoveryMode(false);
-          if (user) void loadWorkspaceData(user, true);
-        }}
-      />
+      <Suspense
+        fallback={
+          <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6" dir="rtl">
+            <div className="text-center space-y-2">
+              <p className="text-lg font-bold font-display text-slate-900">صندوق العائلة</p>
+              <p className="text-sm text-slate-500">جارٍ تحميل صفحة الدخول...</p>
+            </div>
+          </div>
+        }
+      >
+        <LoginView
+          passwordRecoveryMode={passwordRecoveryMode}
+          onRecoveryComplete={() => {
+            setPasswordRecoveryMode(false);
+            if (user) void loadWorkspaceData(user, true);
+          }}
+        />
+      </Suspense>
     );
   }
 
@@ -633,72 +665,80 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'members' && (
-            <MembersView
-              fund={activeFund}
-              members={members}
-              payments={payments}
-              canManageMembers={permissions.canManageMembers}
-              onOpenAddMember={() => {
-                setEditingMember(null);
-                setMemberModalOpen(true);
-              }}
-              onOpenEditMember={(member) => {
-                setEditingMember(member);
-                setMemberModalOpen(true);
-              }}
-              onOpenMemberStatement={setStatementMember}
-            />
-          )}
+          <Suspense
+            fallback={
+              <div className="bg-white border border-slate-200 rounded-xl p-10 text-center text-sm text-slate-500">
+                جارٍ تحميل القسم...
+              </div>
+            }
+          >
+            {activeTab === 'members' && (
+              <MembersView
+                fund={activeFund}
+                members={members}
+                payments={payments}
+                canManageMembers={permissions.canManageMembers}
+                onOpenAddMember={() => {
+                  setEditingMember(null);
+                  setMemberModalOpen(true);
+                }}
+                onOpenEditMember={(member) => {
+                  setEditingMember(member);
+                  setMemberModalOpen(true);
+                }}
+                onOpenMemberStatement={setStatementMember}
+              />
+            )}
 
-          {activeTab === 'reminders' && (
-            <RemindersView
-              fund={activeFund}
-              members={members}
-              payments={payments}
-              selectedMonth={selectedMonth}
-              canSendReminders={permissions.canSendReminders}
-              canEditFundSettings={permissions.canEditFundSettings}
-              onChangeMonth={setSelectedMonth}
-              onLogReminder={handleLogReminder}
-              onOpenEditMember={(member) => {
-                setEditingMember(member);
-                setMemberModalOpen(true);
-              }}
-              onOpenSettings={() => setSettingsOpen(true)}
-              onNotify={showToast}
-            />
-          )}
+            {activeTab === 'reminders' && (
+              <RemindersView
+                fund={activeFund}
+                members={members}
+                payments={payments}
+                selectedMonth={selectedMonth}
+                canSendReminders={permissions.canSendReminders}
+                canEditFundSettings={permissions.canEditFundSettings}
+                onChangeMonth={setSelectedMonth}
+                onLogReminder={handleLogReminder}
+                onOpenEditMember={(member) => {
+                  setEditingMember(member);
+                  setMemberModalOpen(true);
+                }}
+                onOpenSettings={() => setSettingsOpen(true)}
+                onNotify={showToast}
+              />
+            )}
 
-          {activeTab === 'reports' && (
-            <ReportsView
-              fund={activeFund}
-              members={members}
-              payments={payments}
-              activityLogs={activityLogs}
-              selectedMonth={selectedMonth}
-              canExportExcel={permissions.canExportExcel}
-              onNotify={showToast}
-            />
-          )}
+            {activeTab === 'reports' && (
+              <ReportsView
+                fund={activeFund}
+                members={members}
+                payments={payments}
+                activityLogs={activityLogs}
+                selectedMonth={selectedMonth}
+                canExportExcel={permissions.canExportExcel}
+                onNotify={showToast}
+              />
+            )}
 
-          {activeTab === 'operations' && (
-            <OperationsView
-              fund={activeFund}
-              members={members}
-              payments={payments}
-              attachments={attachments}
-              activityLogs={activityLogs}
-              selectedMonth={selectedMonth}
-              currentProfile={profile}
-              permissions={permissions}
-              onUploadAttachment={handleUploadAttachment}
-              onDownloadAttachment={handleDownloadAttachment}
-              onDeleteAttachment={handleDeleteAttachment}
-              onDataMutated={() => loadWorkspaceData(user, false)}
-              onNotify={showToast}
-            />
-          )}
+            {activeTab === 'operations' && (
+              <OperationsView
+                fund={activeFund}
+                members={members}
+                payments={payments}
+                attachments={attachments}
+                activityLogs={activityLogs}
+                selectedMonth={selectedMonth}
+                currentProfile={profile}
+                permissions={permissions}
+                onUploadAttachment={handleUploadAttachment}
+                onDownloadAttachment={handleDownloadAttachment}
+                onDeleteAttachment={handleDeleteAttachment}
+                onDataMutated={() => loadWorkspaceData(user, false)}
+                onNotify={showToast}
+              />
+            )}
+          </Suspense>
         </main>
       </div>
 
@@ -737,51 +777,61 @@ export default function App() {
       </nav>
 
       {/* Modals & Bottom Sheets */}
-      <MemberModal
-        isOpen={memberModalOpen}
-        member={editingMember}
-        currency={activeFund.currency}
-        onClose={() => {
-          setMemberModalOpen(false);
-          setEditingMember(null);
-        }}
-        onSave={handleSaveMember}
-        onDelete={permissions.canManageMembers ? handleDeleteMember : undefined}
-      />
+      <Suspense fallback={null}>
+        {memberModalOpen && (
+          <MemberModal
+            isOpen={memberModalOpen}
+            member={editingMember}
+            currency={activeFund.currency}
+            onClose={() => {
+              setMemberModalOpen(false);
+              setEditingMember(null);
+            }}
+            onSave={handleSaveMember}
+            onDelete={permissions.canManageMembers ? handleDeleteMember : undefined}
+          />
+        )}
 
-      <PaymentModal
-        entry={paymentModalEntry}
-        currency={activeFund.currency}
-        attachments={attachments}
-        canRecordPayments={permissions.canRecordPayments}
-        canUploadAttachments={permissions.canUploadAttachments}
-        canDeleteAttachments={permissions.canDeleteAttachments}
-        onClose={() => setPaymentModalEntry(null)}
-        onSave={handleSavePayment}
-        onUploadAttachment={handleUploadAttachment}
-        onDownloadAttachment={handleDownloadAttachment}
-        onDeleteAttachment={handleDeleteAttachment}
-      />
+        {paymentModalEntry && (
+          <PaymentModal
+            entry={paymentModalEntry}
+            currency={activeFund.currency}
+            attachments={attachments}
+            canRecordPayments={permissions.canRecordPayments}
+            canUploadAttachments={permissions.canUploadAttachments}
+            canDeleteAttachments={permissions.canDeleteAttachments}
+            onClose={() => setPaymentModalEntry(null)}
+            onSave={handleSavePayment}
+            onUploadAttachment={handleUploadAttachment}
+            onDownloadAttachment={handleDownloadAttachment}
+            onDeleteAttachment={handleDeleteAttachment}
+          />
+        )}
 
-      <MemberStatementModal
-        member={statementMember}
-        fund={activeFund}
-        payments={payments}
-        initialMonth={selectedMonth}
-        onClose={() => setStatementMember(null)}
-        onNotify={showToast}
-      />
+        {statementMember && (
+          <MemberStatementModal
+            member={statementMember}
+            fund={activeFund}
+            payments={payments}
+            initialMonth={selectedMonth}
+            onClose={() => setStatementMember(null)}
+            onNotify={showToast}
+          />
+        )}
 
-      <SettingsModal
-        isOpen={settingsOpen}
-        fund={activeFund}
-        authUser={user}
-        profile={profile}
-        username={displayUsername}
-        canEditFundSettings={permissions.canEditFundSettings}
-        onClose={() => setSettingsOpen(false)}
-        onSave={handleSaveSettings}
-      />
+        {settingsOpen && (
+          <SettingsModal
+            isOpen={settingsOpen}
+            fund={activeFund}
+            authUser={user}
+            profile={profile}
+            username={displayUsername}
+            canEditFundSettings={permissions.canEditFundSettings}
+            onClose={() => setSettingsOpen(false)}
+            onSave={handleSaveSettings}
+          />
+        )}
+      </Suspense>
 
       {toast && (
         <div
