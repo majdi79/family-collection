@@ -4,18 +4,22 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
 import {
+  extractClientIp,
   getSupabaseServerConfig,
   handleBackupExport,
   handleBackupRestore,
   handleBootstrapAdmin,
   handleCreateUser,
   handleDeleteUser,
+  handleGetBootstrapStatus,
   handleListRecoveryRequests,
   handleListUsers,
   handleMigrateLocalData,
   handlePasswordRecoveryRequest,
   handlePhoneRegister,
   handleResolveRecoveryRequest,
+  handleRevokeUserSessions,
+  handleUpdateOwnProfile,
   handleUpdateUser,
 } from './lib/supabaseAdmin.ts';
 
@@ -40,21 +44,37 @@ async function startServer() {
   app.post('/api/auth/register', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
-    const result = await handlePhoneRegister(body);
+    const clientIp = extractClientIp(req.headers) || req.ip || 'unknown';
+    const result = await handlePhoneRegister(body, clientIp);
     res.status(result.status).json(result.body);
   });
 
   app.post('/api/auth/recovery-request', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
-    const result = await handlePasswordRecoveryRequest(body);
+    const clientIp = extractClientIp(req.headers) || req.ip || 'unknown';
+    const result = await handlePasswordRecoveryRequest(body, clientIp);
+    res.status(result.status).json(result.body);
+  });
+
+  app.get('/api/auth/bootstrap-admin', async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const result = await handleGetBootstrapStatus();
     res.status(result.status).json(result.body);
   });
 
   app.post('/api/auth/bootstrap-admin', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
-    const result = await handleBootstrapAdmin(body);
+    const clientIp = extractClientIp(req.headers) || req.ip || 'unknown';
+    const result = await handleBootstrapAdmin(body, clientIp);
+    res.status(result.status).json(result.body);
+  });
+
+  app.patch('/api/account/profile', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const result = await handleUpdateOwnProfile(req.headers.authorization, body);
     res.status(result.status).json(result.body);
   });
 
@@ -82,6 +102,13 @@ async function startServer() {
     res.setHeader('Cache-Control', 'no-store');
     const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
     const result = await handleDeleteUser(req.headers.authorization, body);
+    res.status(result.status).json(result.body);
+  });
+
+  app.post('/api/admin/sessions', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const result = await handleRevokeUserSessions(req.headers.authorization, body);
     res.status(result.status).json(result.body);
   });
 

@@ -2,6 +2,7 @@ import { AccountStatus, UserRole } from '../types';
 
 export interface RolePermissions {
   canViewAll: boolean;
+  isPersonalScopeOnly: boolean;
   canManageMembers: boolean;
   canRecordPayments: boolean;
   canSendReminders: boolean;
@@ -15,16 +16,28 @@ export interface RolePermissions {
   canExportExcel: boolean;
 }
 
+export const ALL_USER_ROLES: UserRole[] = ['admin', 'supervisor', 'member', 'viewer'];
+
+export const ALL_ACCOUNT_STATUSES: AccountStatus[] = [
+  'approved',
+  'pending',
+  'suspended',
+  'deactivated',
+  'rejected',
+];
+
 export const ROLE_LABELS: Record<UserRole, string> = {
   admin: 'مدير النظام',
   supervisor: 'مشرف الصندوق',
-  user: 'مستخدم (للقراءة فقط)',
+  member: 'عضو عائلة',
+  viewer: 'مشاهد (للقراءة فقط)',
 };
 
 export const ROLE_DESCRIPTIONS: Record<UserRole, string> = {
-  admin: 'صلاحيات كاملة: إدارة الأفراد والدفعات، الإعدادات، المرفقات، المستخدمين، والنسخ الاحتياطي.',
-  supervisor: 'إدارة التحصيل الشهري، إضافة وتعديل الأفراد، رفع المرفقات، والترحيل والتصدير.',
-  user: 'عرض السجلات والتقارير والكشوفات والمرفقات وسجل النشاط بدون صلاحية التعديل أو الحذف.',
+  admin: 'إدارة كاملة للنظام: الأفراد، التحصيل، الإعدادات، المرفقات، إدارة المستخدمين، والنسخ الاحتياطي.',
+  supervisor: 'إدارة السجلات المالية المصرح بها وأفراد العائلة والمرفقات والتذكيرات والتصدير.',
+  member: 'الاطلاع على السجلات الشخصية المصرح بها فقط (اشتراكاته ودفعاته ومرفقاته).',
+  viewer: 'عرض السجلات والتقارير والكشوفات والمرفقات وسجل النشاط للقراءة فقط دون تعديل أو حذف.',
 };
 
 export const ACCOUNT_STATUS_LABELS: Record<AccountStatus, string> = {
@@ -32,21 +45,33 @@ export const ACCOUNT_STATUS_LABELS: Record<AccountStatus, string> = {
   approved: 'معتمد ونشط',
   rejected: 'مرفوض',
   suspended: 'معلّق',
+  deactivated: 'غير مفعّل',
 };
 
 export const ACCOUNT_STATUS_DESCRIPTIONS: Record<AccountStatus, string> = {
-  pending: 'تم استلام طلب تسجيلك بنجاح، وبانتظار مراجعة واعتماد مدير النظام قبل السماح بالوصول إلى سجلات الصندوق.',
+  pending:
+    'تم استلام طلب تسجيلك بنجاح، وبانتظار مراجعة واعتماد مدير النظام قبل السماح بالوصول إلى سجلات الصندوق.',
   approved: 'حسابك معتمد ويمكنك استخدام النظام وفق الصلاحيات الممنوحة لك.',
   rejected: 'لم تتم الموافقة على طلب تسجيل هذا الحساب من قِبل مدير النظام.',
   suspended: 'تم تعليق هذا الحساب مؤقتاً من قِبل مدير النظام.',
+  deactivated: 'تم إلغاء تفعيل هذا الحساب من قِبل مدير النظام. تواصل مع المدير لإعادة تفعيله.',
 };
 
+export function normalizeUserRole(raw: unknown): UserRole {
+  const val = String(raw || '').toLowerCase();
+  if (val === 'admin' || val === 'supervisor' || val === 'member' || val === 'viewer') {
+    return val;
+  }
+  return 'viewer';
+}
+
 export function getRolePermissions(role: UserRole | null | undefined): RolePermissions {
-  const effective: UserRole = role === 'admin' || role === 'supervisor' ? role : 'user';
+  const effective: UserRole = normalizeUserRole(role);
 
   if (effective === 'admin') {
     return {
       canViewAll: true,
+      isPersonalScopeOnly: false,
       canManageMembers: true,
       canRecordPayments: true,
       canSendReminders: true,
@@ -64,6 +89,7 @@ export function getRolePermissions(role: UserRole | null | undefined): RolePermi
   if (effective === 'supervisor') {
     return {
       canViewAll: true,
+      isPersonalScopeOnly: false,
       canManageMembers: true,
       canRecordPayments: true,
       canSendReminders: true,
@@ -78,8 +104,28 @@ export function getRolePermissions(role: UserRole | null | undefined): RolePermi
     };
   }
 
+  if (effective === 'member') {
+    return {
+      canViewAll: false,
+      isPersonalScopeOnly: true,
+      canManageMembers: false,
+      canRecordPayments: false,
+      canSendReminders: false,
+      canEditFundSettings: false,
+      canUploadAttachments: false,
+      canDeleteAttachments: false,
+      canViewActivityLogs: false,
+      canManageUsers: false,
+      canBackupAndRestore: false,
+      canMigrateLocalData: false,
+      canExportExcel: true,
+    };
+  }
+
+  // viewer (read-only access to permitted records)
   return {
     canViewAll: true,
+    isPersonalScopeOnly: false,
     canManageMembers: false,
     canRecordPayments: false,
     canSendReminders: false,

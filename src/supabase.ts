@@ -23,6 +23,7 @@ import {
   normalizeBahrainPhone,
   normalizePhoneInput,
 } from './utils/format';
+import { normalizeUserRole } from './utils/permissions';
 
 const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL || '').trim();
 const SUPABASE_ANON_KEY = (import.meta.env.VITE_SUPABASE_ANON_KEY || '').trim();
@@ -552,16 +553,20 @@ export async function unenrollTotpFactor(factorId: string): Promise<void> {
 
 function mapAccountStatus(raw: unknown, isActiveFallback: boolean): AccountStatus {
   const val = String(raw || '');
-  if (val === 'pending' || val === 'approved' || val === 'rejected' || val === 'suspended') {
+  if (
+    val === 'pending' ||
+    val === 'approved' ||
+    val === 'rejected' ||
+    val === 'suspended' ||
+    val === 'deactivated'
+  ) {
     return val;
   }
   return isActiveFallback ? 'approved' : 'suspended';
 }
 
 function mapProfileRow(row: Record<string, unknown>): UserProfile {
-  const rawRole = String(row.role || 'user');
-  const role: UserRole =
-    rawRole === 'admin' || rawRole === 'supervisor' ? rawRole : 'user';
+  const role: UserRole = normalizeUserRole(row.role);
   const isActive = row.is_active === true;
   const accountStatus = mapAccountStatus(row.account_status, isActive);
   return {
@@ -577,6 +582,9 @@ function mapProfileRow(row: Record<string, unknown>): UserProfile {
     approvedAt: row.approved_at ? String(row.approved_at) : null,
     statusReason: row.status_reason ? String(row.status_reason) : '',
     mustChangePassword: row.must_change_password === true,
+    linkedMemberId: row.linked_member_id ? String(row.linked_member_id) : null,
+    lastSignInAt: row.last_sign_in_at ? String(row.last_sign_in_at) : null,
+    sessionsRevokedAt: row.sessions_revoked_at ? String(row.sessions_revoked_at) : null,
     createdAt: row.created_at ? String(row.created_at) : undefined,
     updatedAt: row.updated_at ? String(row.updated_at) : undefined,
   };
@@ -613,10 +621,7 @@ function mapRecoveryRequestRow(row: Record<string, unknown>): PasswordRecoveryRe
           fullName: String(matchedRaw.full_name || ''),
           phone: String(matchedRaw.phone || ''),
           username: String(matchedRaw.username || ''),
-          role:
-            matchedRaw.role === 'admin' || matchedRaw.role === 'supervisor'
-              ? matchedRaw.role
-              : 'user',
+          role: normalizeUserRole(matchedRaw.role),
           accountStatus: mapAccountStatus(matchedRaw.account_status, true),
         }
       : null,
@@ -733,7 +738,7 @@ export async function fetchUserProfile(userId: string): Promise<UserProfile> {
   const { data, error } = await client
     .from('profiles')
     .select(
-      'id, username, email, full_name, phone, role, account_status, is_active, approved_by, approved_at, status_reason, must_change_password, created_at, updated_at'
+      'id, username, email, full_name, phone, role, account_status, is_active, approved_by, approved_at, status_reason, must_change_password, linked_member_id, sessions_revoked_at, created_at, updated_at'
     )
     .eq('id', userId)
     .maybeSingle();
@@ -743,7 +748,7 @@ export async function fetchUserProfile(userId: string): Promise<UserProfile> {
   }
   if (!data) {
     throw new Error(
-      'لم يتم العثور على ملف صلاحيات المستخدم في جدول profiles. تأكد من تنفيذ ملف supabase_setup.sql أو supabase_phone_auth_migration.sql في Supabase SQL Editor.'
+      'لم يتم العثور على ملف صلاحيات المستخدم في جدول profiles. تأكد من تنفيذ ملف supabase_setup.sql أو supabase_admin_setup_migration.sql في Supabase SQL Editor.'
     );
   }
   return mapProfileRow(data as Record<string, unknown>);
@@ -1169,6 +1174,91 @@ async function callAuthenticatedApi<T>(
   return json as T;
 }
 
+// ============================================================================
+// Initial Administrator Bootstrap & Own-Account API Calls
+// ============================================================================
+
+export interface BootstrapStatus {
+  serverReady: boolean;
+  initialized: boolean;
+  secretConfigured: boolean;
+}
+
+export async function fetchBootstrapStatus(): Promise<BootstrapStatus> {
+  const response = await fetch('/api/auth/bootstrap-admin', {
+    method: 'GET',
+    headers: { Accept: 'application/json' },
+  });
+  const json = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!response.ok) {
+    return {
+      serverReady: false,
+      initialized: false,
+      secretConfigured: false,
+    };
+  }
+  return {
+    serverReady: json.serverReady === true,
+    initialized: json.initialized === true,
+    secretConfigured: json.secretConfigured === true,
+  };
+}
+
+export async function submitBootstrapAdmin(payload: {
+  fullName: string;
+  phone: string;
+  password: string;
+  confirmPassword: string;
+  bootstrapSecret: string;
+}): Promise<{ user: UserProfile; message: string }> {
+  const normalizedPhone = normalizeBahrainPhone(payload.phone);
+  const response = await fetch('/api/auth/bootstrap-admin', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      fullName: payload.fullName.trim(),
+      phone: normalizedPhone,
+      password: payload.password,
+      confirmPassword: payload.confirmPassword,
+      bootstrapSecret: payload.bootstrapSecret.trim(),
+    }),
+  });
+
+  const json = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!response.ok) {
+    throw new Error(
+      typeof json.error === 'string'
+        ? json.error
+        : `تعذّر تهيئة حساب مدير النظام (${response.status}).`
+    );
+  }
+
+  saveRememberedUsername(normalizedPhone);
+  return {
+    user: mapProfileRow((json.user || {}) as Record<string, unknown>),
+    message:
+      typeof json.message === 'string'
+        ? json.message
+        : 'تم إنشاء وتفعيل حساب مدير النظام الأول بنجاح.',
+  };
+}
+
+export async function updateOwnProfile(payload: {
+  fullName: string;
+  phone: string;
+}): Promise<UserProfile> {
+  const normalizedPhone = normalizeBahrainPhone(payload.phone);
+  const res = await callAuthenticatedApi<{ user: Record<string, unknown> }>('/api/account/profile', {
+    method: 'PATCH',
+    body: {
+      fullName: payload.fullName.trim(),
+      phone: normalizedPhone,
+    },
+  });
+  saveRememberedUsername(normalizedPhone);
+  return mapProfileRow(res.user);
+}
+
 export async function adminListUsers(): Promise<UserProfile[]> {
   const res = await callAuthenticatedApi<{ users: Record<string, unknown>[] }>('/api/admin/users', {
     method: 'GET',
@@ -1182,6 +1272,8 @@ export async function adminCreateUser(payload: {
   password: string;
   fullName: string;
   role: UserRole;
+  linkedMemberId?: string | null;
+  mustChangePassword?: boolean;
 }): Promise<UserProfile> {
   const res = await callAuthenticatedApi<{ user: Record<string, unknown> }>('/api/admin/users', {
     method: 'POST',
@@ -1197,13 +1289,35 @@ export async function adminUpdateUser(payload: {
   fullName: string;
   phone: string;
   statusReason?: string;
+  linkedMemberId?: string | null;
   newPassword?: string;
-}): Promise<UserProfile> {
-  const res = await callAuthenticatedApi<{ user: Record<string, unknown> }>('/api/admin/users', {
+  generateTempPassword?: boolean;
+}): Promise<{ user: UserProfile; temporaryPassword?: string }> {
+  const res = await callAuthenticatedApi<{
+    user: Record<string, unknown>;
+    temporaryPassword?: string;
+  }>('/api/admin/users', {
     method: 'PATCH',
     body: payload,
   });
-  return mapProfileRow(res.user);
+  return {
+    user: mapProfileRow(res.user),
+    ...(typeof res.temporaryPassword === 'string' && res.temporaryPassword
+      ? { temporaryPassword: res.temporaryPassword }
+      : {}),
+  };
+}
+
+export async function adminRevokeUserSessions(
+  userId: string
+): Promise<{ revoked: boolean; sessionsRevoked: number; message?: string }> {
+  return callAuthenticatedApi<{ revoked: boolean; sessionsRevoked: number; message?: string }>(
+    '/api/admin/sessions',
+    {
+      method: 'POST',
+      body: { userId },
+    }
+  );
 }
 
 export async function adminDeleteUser(userId: string): Promise<void> {

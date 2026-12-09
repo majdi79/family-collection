@@ -1,7 +1,8 @@
-import { handlePhoneRegister } from '../../lib/supabaseAdmin.ts';
+import { extractClientIp, handlePhoneRegister } from '../../lib/supabaseAdmin.ts';
 
 interface VercelReq {
   method?: string;
+  headers?: Record<string, string | string[] | undefined>;
   body?: unknown;
 }
 
@@ -30,6 +31,7 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
     res.status(405).json({ error: 'Method not allowed' });
     return;
   }
-  const result = await handlePhoneRegister(parseBody(req.body));
+  const clientIp = extractClientIp(req.headers);
+  const result = await handlePhoneRegister(parseBody(req.body), clientIp);
   res.status(result.status).json(result.body);
 }

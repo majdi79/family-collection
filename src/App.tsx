@@ -26,6 +26,9 @@ import { LedgerView } from './components/LedgerView';
 const LoginView = lazy(() =>
   import('./components/LoginView').then((m) => ({ default: m.LoginView }))
 );
+const AdminSetupView = lazy(() =>
+  import('./components/AdminSetupView').then((m) => ({ default: m.AdminSetupView }))
+);
 const MembersView = lazy(() =>
   import('./components/MembersView').then((m) => ({ default: m.MembersView }))
 );
@@ -114,10 +117,28 @@ const TAB_META: Record<ActiveTab, { label: string; shortLabel: string; title: st
 };
 
 export default function App() {
+  const [currentPath, setCurrentPath] = useState<string>(() =>
+    typeof window !== 'undefined' ? window.location.pathname : '/'
+  );
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [passwordRecoveryMode, setPasswordRecoveryMode] = useState(false);
+
+  const navigateTo = useCallback((path: string) => {
+    if (typeof window !== 'undefined' && window.location.pathname !== path) {
+      window.history.pushState({}, '', path);
+    }
+    setCurrentPath(path);
+  }, []);
+
+  useEffect(() => {
+    const onPopState = () => {
+      setCurrentPath(window.location.pathname);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   // TOTP MFA (AAL2) challenge state
   const [mfaChecked, setMfaChecked] = useState(false);
@@ -431,6 +452,24 @@ export default function App() {
     }
   };
 
+  // Dedicated first-time Administrator Setup Route (/setup-admin)
+  if (currentPath === '/setup-admin' || currentPath === '/setup-admin/') {
+    return (
+      <Suspense
+        fallback={
+          <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6" dir="rtl">
+            <div className="text-center space-y-2">
+              <p className="text-lg font-bold font-display text-slate-900">صندوق العائلة</p>
+              <p className="text-sm text-slate-500">جارٍ تحميل صفحة إعداد مدير النظام...</p>
+            </div>
+          </div>
+        }
+      >
+        <AdminSetupView onGoToLogin={() => navigateTo('/')} />
+      </Suspense>
+    );
+  }
+
   if (!authReady) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6" dir="rtl">
@@ -460,6 +499,7 @@ export default function App() {
             setPasswordRecoveryMode(false);
             if (user) void loadWorkspaceData(user, true);
           }}
+          onOpenAdminSetup={() => navigateTo('/setup-admin')}
         />
       </Suspense>
     );
@@ -548,6 +588,7 @@ export default function App() {
     const status = profile.accountStatus === 'approved' ? 'suspended' : profile.accountStatus;
     const isPending = status === 'pending';
     const isRejected = status === 'rejected';
+    const isDeactivated = status === 'deactivated';
 
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4 sm:p-6" dir="rtl">
@@ -579,6 +620,8 @@ export default function App() {
                   ? 'حسابك بانتظار موافقة مدير النظام'
                   : isRejected
                   ? 'تم رفض طلب التسجيل'
+                  : isDeactivated
+                  ? 'تم إلغاء تفعيل حسابك'
                   : 'تم تعليق حسابك مؤقتاً'}
               </h1>
             </div>
@@ -613,7 +656,7 @@ export default function App() {
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
-            {!isRejected && (
+            {!isRejected && !isDeactivated && (
               <button
                 type="button"
                 onClick={() => void loadWorkspaceData(user, true)}
@@ -940,13 +983,21 @@ export default function App() {
     await loadWorkspaceData(user, false);
   };
 
-  const navItems: { id: ActiveTab; icon: React.ComponentType<{ className?: string }> }[] = [
+  const allNavItems: { id: ActiveTab; icon: React.ComponentType<{ className?: string }> }[] = [
     { id: 'ledger', icon: CalendarCheck2 },
     { id: 'members', icon: Users },
     { id: 'reminders', icon: Bell },
     { id: 'reports', icon: FileBarChart2 },
     { id: 'operations', icon: Database },
   ];
+
+  const navItems = permissions.isPersonalScopeOnly
+    ? allNavItems.filter((item) => item.id !== 'reminders')
+    : allNavItems;
+
+  const effectiveTab: ActiveTab = navItems.some((item) => item.id === activeTab)
+    ? activeTab
+    : 'ledger';
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col lg:flex-row" dir="rtl">
@@ -960,7 +1011,7 @@ export default function App() {
 
         <nav className="flex-1 px-3 py-5 space-y-1" aria-label="التنقل الرئيسي">
           {navItems.map(({ id, icon: Icon }) => {
-            const isActive = activeTab === id;
+            const isActive = effectiveTab === id;
             return (
               <button
                 key={id}
@@ -1027,7 +1078,7 @@ export default function App() {
             <div className="min-w-0">
               <h1 className="text-base lg:text-lg font-bold font-display text-slate-900 truncate">
                 <span className="lg:hidden">{activeFund.fundName}</span>
-                <span className="hidden lg:inline">{TAB_META[activeTab].title}</span>
+                <span className="hidden lg:inline">{TAB_META[effectiveTab].title}</span>
               </h1>
             </div>
 
@@ -1083,6 +1134,17 @@ export default function App() {
         </header>
 
         <main className="flex-1 max-w-6xl w-full mx-auto px-4 lg:px-8 py-5 lg:py-7 pb-24 lg:pb-10 space-y-5">
+          {permissions.isPersonalScopeOnly && !dataLoading && (
+            <div className="bg-teal-50/80 border border-teal-200 rounded-xl px-4 py-3 text-xs text-teal-900 flex flex-wrap items-center justify-between gap-2 no-print">
+              <span>
+                <strong>نطاق الوصول الشخصي (عضو عائلة):</strong> يعرض هذا الحساب سجلاتك الشخصية
+                المرتبطة برقم جوالك فقط.
+                {members.length === 0 &&
+                  ' إذا لم يظهر سجلك بعد، تواصل مع مدير النظام لربط حسابك بسجلك العائلي.'}
+              </span>
+            </div>
+          )}
+
           {dbState === 'error' && dbError && (
             <div className="bg-red-50 border border-red-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-sm text-red-800 no-print">
               <div className="flex items-start gap-2.5">
@@ -1100,7 +1162,7 @@ export default function App() {
             </div>
           )}
 
-          {activeTab === 'ledger' && (
+          {effectiveTab === 'ledger' && (
             <LedgerView
               fund={activeFund}
               members={members}
@@ -1129,7 +1191,7 @@ export default function App() {
               </div>
             }
           >
-            {activeTab === 'members' && (
+            {effectiveTab === 'members' && (
               <MembersView
                 fund={activeFund}
                 members={members}
@@ -1147,7 +1209,7 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'reminders' && (
+            {effectiveTab === 'reminders' && (
               <RemindersView
                 fund={activeFund}
                 members={members}
@@ -1166,7 +1228,7 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'reports' && (
+            {effectiveTab === 'reports' && (
               <ReportsView
                 fund={activeFund}
                 members={members}
@@ -1178,7 +1240,7 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'operations' && (
+            {effectiveTab === 'operations' && (
               <OperationsView
                 fund={activeFund}
                 members={members}
@@ -1204,9 +1266,9 @@ export default function App() {
         aria-label="التنقل السفلي"
         className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 pb-safe no-print"
       >
-        <div className="grid grid-cols-5 h-16">
+        <div className={`grid h-16 ${navItems.length === 4 ? 'grid-cols-4' : 'grid-cols-5'}`}>
           {navItems.map(({ id, icon: Icon }) => {
-            const isActive = activeTab === id;
+            const isActive = effectiveTab === id;
             return (
               <button
                 key={id}
@@ -1286,6 +1348,7 @@ export default function App() {
             canEditFundSettings={permissions.canEditFundSettings}
             onClose={() => setSettingsOpen(false)}
             onSave={handleSaveSettings}
+            onProfileUpdated={() => loadWorkspaceData(user, false)}
           />
         )}
       </Suspense>

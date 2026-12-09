@@ -1,7 +1,12 @@
-import { handleBootstrapAdmin } from '../../lib/supabaseAdmin.ts';
+import {
+  extractClientIp,
+  handleBootstrapAdmin,
+  handleGetBootstrapStatus,
+} from '../../lib/supabaseAdmin.ts';
 
 interface VercelReq {
   method?: string;
+  headers?: Record<string, string | string[] | undefined>;
   body?: unknown;
 }
 
@@ -25,11 +30,17 @@ function parseBody(raw: unknown): Record<string, unknown> {
 
 export default async function handler(req: VercelReq, res: VercelRes): Promise<void> {
   res.setHeader('Cache-Control', 'no-store');
-  if (req.method !== 'POST') {
-    res.setHeader('Allow', 'POST');
-    res.status(405).json({ error: 'Method not allowed' });
+  if (req.method === 'GET') {
+    const result = await handleGetBootstrapStatus();
+    res.status(result.status).json(result.body);
     return;
   }
-  const result = await handleBootstrapAdmin(parseBody(req.body));
-  res.status(result.status).json(result.body);
+  if (req.method === 'POST') {
+    const clientIp = extractClientIp(req.headers);
+    const result = await handleBootstrapAdmin(parseBody(req.body), clientIp);
+    res.status(result.status).json(result.body);
+    return;
+  }
+  res.setHeader('Allow', 'GET, POST');
+  res.status(405).json({ error: 'Method not allowed' });
 }

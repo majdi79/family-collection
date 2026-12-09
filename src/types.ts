@@ -2,9 +2,9 @@ export type PaymentStatus = 'paid' | 'partial' | 'unpaid';
 
 export type ActiveTab = 'ledger' | 'members' | 'reminders' | 'reports' | 'operations';
 
-export type UserRole = 'admin' | 'supervisor' | 'user';
+export type UserRole = 'admin' | 'supervisor' | 'member' | 'viewer';
 
-export type AccountStatus = 'pending' | 'approved' | 'rejected' | 'suspended';
+export type AccountStatus = 'pending' | 'approved' | 'rejected' | 'suspended' | 'deactivated';
 
 export type DatabaseConnectionState = 'connecting' | 'connected' | 'error' | 'unconfigured';
 
@@ -21,6 +21,9 @@ export interface UserProfile {
   approvedAt?: string | null;
   statusReason?: string;
   mustChangePassword?: boolean;
+  linkedMemberId?: string | null;
+  lastSignInAt?: string | null;
+  sessionsRevokedAt?: string | null;
   createdAt?: string;
   updatedAt?: string;
 }

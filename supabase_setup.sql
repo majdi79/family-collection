@@ -14,21 +14,22 @@ CREATE EXTENSION IF NOT EXISTS pgcrypto;
 -- 1. TABLES, PRIMARY KEYS, FOREIGN KEYS & CHECK CONSTRAINTS
 -- ============================================================================
 
--- 1.1 User Profiles, Approval Workflow & RBAC Roles (1:1 linked to auth.users)
+-- 1.1 User Profiles, Approval Workflow & 4-Role RBAC (1:1 linked to auth.users)
 CREATE TABLE IF NOT EXISTS public.profiles (
   id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
   username TEXT NOT NULL UNIQUE,
   email TEXT,
   full_name TEXT NOT NULL DEFAULT '',
   phone TEXT NOT NULL DEFAULT '',
-  role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('admin', 'supervisor', 'user')),
+  role TEXT NOT NULL DEFAULT 'viewer' CHECK (role IN ('admin', 'supervisor', 'member', 'viewer')),
   account_status TEXT NOT NULL DEFAULT 'pending'
-    CHECK (account_status IN ('pending', 'approved', 'rejected', 'suspended')),
+    CHECK (account_status IN ('pending', 'approved', 'rejected', 'suspended', 'deactivated')),
   is_active BOOLEAN NOT NULL DEFAULT FALSE,
   approved_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
   approved_at TIMESTAMPTZ,
   status_reason TEXT NOT NULL DEFAULT '' CHECK (char_length(status_reason) <= 240),
   must_change_password BOOLEAN NOT NULL DEFAULT FALSE,
+  sessions_revoked_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -44,18 +45,24 @@ ALTER TABLE public.profiles
   ADD COLUMN IF NOT EXISTS status_reason TEXT NOT NULL DEFAULT '';
 ALTER TABLE public.profiles
   ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE public.profiles
+  ADD COLUMN IF NOT EXISTS sessions_revoked_at TIMESTAMPTZ;
 
-DO $$
-BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_constraint WHERE conname = 'profiles_account_status_check'
-  ) THEN
-    ALTER TABLE public.profiles
-      ADD CONSTRAINT profiles_account_status_check
-      CHECK (account_status IN ('pending', 'approved', 'rejected', 'suspended'));
-  END IF;
-END;
-$$;
+-- 1.1b Atomic One-Time Administrator Bootstrap State Table
+CREATE TABLE IF NOT EXISTS public.system_bootstrap_state (
+  id TEXT PRIMARY KEY DEFAULT 'main' CHECK (id = 'main'),
+  initialized BOOLEAN NOT NULL DEFAULT FALSE,
+  initialized_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+  initialized_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+INSERT INTO public.system_bootstrap_state (id, initialized)
+VALUES ('main', FALSE)
+ON CONFLICT (id) DO NOTHING;
+
+ALTER TABLE public.system_bootstrap_state ENABLE ROW LEVEL SECURITY;
 
 -- 1.2 Shared Fund Settings (singleton row id = 'main', currency fixed to 'د.ب')
 CREATE TABLE IF NOT EXISTS public.fund_settings (
@@ -93,6 +100,10 @@ CREATE TABLE IF NOT EXISTS public.family_members (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- Link optional personal family_member record for 'member' role isolation
+ALTER TABLE public.profiles
+  ADD COLUMN IF NOT EXISTS linked_member_id UUID REFERENCES public.family_members(id) ON DELETE SET NULL;
 
 -- 1.4 Monthly Payments (unique per member + month_key)
 CREATE TABLE IF NOT EXISTS public.monthly_payments (
@@ -170,6 +181,7 @@ CREATE TABLE IF NOT EXISTS public.password_recovery_requests (
 CREATE INDEX IF NOT EXISTS idx_profiles_role ON public.profiles(role);
 CREATE INDEX IF NOT EXISTS idx_profiles_active ON public.profiles(is_active);
 CREATE INDEX IF NOT EXISTS idx_profiles_account_status ON public.profiles(account_status);
+CREATE INDEX IF NOT EXISTS idx_profiles_linked_member ON public.profiles(linked_member_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_profiles_phone_unique
   ON public.profiles(phone)
   WHERE phone <> '';
@@ -222,8 +234,25 @@ CREATE TRIGGER trg_monthly_payments_updated_at
   BEFORE UPDATE ON public.monthly_payments
   FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
 
--- 3.2 SECURITY DEFINER RBAC & Approval helpers (safe inside RLS policies without recursion)
--- Requires BOTH account_status = 'approved' AND is_active = TRUE.
+-- 3.2 SECURITY DEFINER RBAC, Approval, Password-Change & Bootstrap helpers
+CREATE OR REPLACE FUNCTION public.normalize_bahrain_digits(p_phone TEXT)
+RETURNS TEXT
+LANGUAGE sql
+IMMUTABLE
+AS $$
+  SELECT CASE
+    WHEN p_phone IS NULL OR trim(p_phone) = '' THEN ''
+    WHEN length(regexp_replace(p_phone, '[^0-9]', '', 'g')) = 8
+      THEN '973' || regexp_replace(p_phone, '[^0-9]', '', 'g')
+    WHEN regexp_replace(p_phone, '[^0-9]', '', 'g') ~ '^00973[0-9]{8}$'
+      THEN substr(regexp_replace(p_phone, '[^0-9]', '', 'g'), 3)
+    WHEN regexp_replace(p_phone, '[^0-9]', '', 'g') ~ '^0[0-9]{8}$'
+      THEN '973' || substr(regexp_replace(p_phone, '[^0-9]', '', 'g'), 2)
+    ELSE regexp_replace(p_phone, '[^0-9]', '', 'g')
+  END;
+$$;
+
+-- Requires account_status = 'approved', is_active = TRUE, AND must_change_password = FALSE.
 CREATE OR REPLACE FUNCTION public.current_user_role()
 RETURNS TEXT
 LANGUAGE sql
@@ -236,6 +265,7 @@ AS $$
   WHERE p.id = auth.uid()
     AND p.is_active = TRUE
     AND p.account_status = 'approved'
+    AND p.must_change_password = FALSE
   LIMIT 1;
 $$;
 
@@ -252,6 +282,7 @@ AS $$
     WHERE p.id = auth.uid()
       AND p.is_active = TRUE
       AND p.account_status = 'approved'
+      AND p.must_change_password = FALSE
   );
 $$;
 
@@ -288,8 +319,36 @@ AS $$
   SELECT COALESCE(public.current_user_role() = ANY(allowed_roles), FALSE);
 $$;
 
--- Allows an authenticated user to clear their own must_change_password flag
--- immediately after updating their password via Supabase Auth.
+CREATE OR REPLACE FUNCTION public.can_access_family_member(p_member_id UUID, p_member_phone TEXT)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.profiles p
+    WHERE p.id = auth.uid()
+      AND p.is_active = TRUE
+      AND p.account_status = 'approved'
+      AND p.must_change_password = FALSE
+      AND (
+        p.role IN ('admin', 'supervisor', 'viewer')
+        OR (
+          p.role = 'member'
+          AND (
+            p.linked_member_id = p_member_id
+            OR (
+              public.normalize_bahrain_digits(p.phone) <> ''
+              AND public.normalize_bahrain_digits(p.phone) = public.normalize_bahrain_digits(p_member_phone)
+            )
+          )
+        )
+      )
+  );
+$$;
+
 CREATE OR REPLACE FUNCTION public.clear_must_change_password()
 RETURNS VOID
 LANGUAGE plpgsql
@@ -307,18 +366,125 @@ BEGIN
 END;
 $$;
 
+-- Atomic server-side bootstrap lock & session revocation (service_role ONLY)
+CREATE OR REPLACE FUNCTION public.claim_admin_bootstrap_lock()
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_claimed BOOLEAN := FALSE;
+BEGIN
+  PERFORM 1 FROM public.system_bootstrap_state WHERE id = 'main' FOR UPDATE;
+
+  IF EXISTS (
+    SELECT 1 FROM public.system_bootstrap_state
+    WHERE id = 'main' AND initialized = TRUE
+  ) THEN
+    RETURN FALSE;
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM public.profiles
+    WHERE role = 'admin' AND account_status = 'approved' AND is_active = TRUE
+  ) THEN
+    UPDATE public.system_bootstrap_state
+    SET initialized = TRUE, initialized_at = COALESCE(initialized_at, NOW()), updated_at = NOW()
+    WHERE id = 'main';
+    RETURN FALSE;
+  END IF;
+
+  UPDATE public.system_bootstrap_state
+  SET initialized = TRUE, initialized_at = NOW(), updated_at = NOW()
+  WHERE id = 'main' AND initialized = FALSE;
+
+  GET DIAGNOSTICS v_claimed = ROW_COUNT;
+  RETURN v_claimed;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.finalize_admin_bootstrap_lock(p_admin_id UUID)
+RETURNS VOID
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  UPDATE public.system_bootstrap_state
+  SET initialized = TRUE,
+      initialized_by = p_admin_id,
+      initialized_at = COALESCE(initialized_at, NOW()),
+      updated_at = NOW()
+  WHERE id = 'main';
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.release_admin_bootstrap_lock()
+RETURNS VOID
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM public.profiles
+    WHERE role = 'admin' AND account_status = 'approved' AND is_active = TRUE
+  ) THEN
+    UPDATE public.system_bootstrap_state
+    SET initialized = FALSE,
+        initialized_by = NULL,
+        initialized_at = NULL,
+        updated_at = NOW()
+    WHERE id = 'main';
+  END IF;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.admin_revoke_user_sessions(p_target_user_id UUID)
+RETURNS INTEGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, auth
+AS $$
+DECLARE
+  v_deleted_sessions INTEGER := 0;
+BEGIN
+  DELETE FROM auth.refresh_tokens WHERE user_id = p_target_user_id::TEXT;
+  DELETE FROM auth.sessions WHERE user_id = p_target_user_id;
+  GET DIAGNOSTICS v_deleted_sessions = ROW_COUNT;
+
+  UPDATE public.profiles
+  SET sessions_revoked_at = NOW()
+  WHERE id = p_target_user_id;
+
+  RETURN v_deleted_sessions;
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.normalize_bahrain_digits(TEXT) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.current_user_role() TO authenticated;
 GRANT EXECUTE ON FUNCTION public.is_active_user() TO authenticated;
 GRANT EXECUTE ON FUNCTION public.is_approved_user() TO authenticated;
 GRANT EXECUTE ON FUNCTION public.current_user_account_status() TO authenticated;
 GRANT EXECUTE ON FUNCTION public.has_any_role(TEXT[]) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.can_access_family_member(UUID, TEXT) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.clear_must_change_password() TO authenticated;
+
+REVOKE ALL ON FUNCTION public.claim_admin_bootstrap_lock() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.finalize_admin_bootstrap_lock(UUID) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.release_admin_bootstrap_lock() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.admin_revoke_user_sessions(UUID) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.claim_admin_bootstrap_lock() TO service_role;
+GRANT EXECUTE ON FUNCTION public.finalize_admin_bootstrap_lock(UUID) TO service_role;
+GRANT EXECUTE ON FUNCTION public.release_admin_bootstrap_lock() TO service_role;
+GRANT EXECUTE ON FUNCTION public.admin_revoke_user_sessions(UUID) TO service_role;
 
 -- 3.3 Auto-create user profile when a new auth.users row is created
 -- IMPORTANT SECURITY POLICY:
 -- - Automatic first-user administrator assignment is DISABLED.
--- - Every self-registered user ALWAYS starts as role='user', account_status='pending', is_active=FALSE.
--- - Only server-side Admin API provisioning (app_metadata.provisioned_by_admin = true)
+-- - Every self-registered user ALWAYS starts as role='viewer', account_status='pending', is_active=FALSE.
+-- - Only server-side Admin API / atomic bootstrap (app_metadata.provisioned_by_admin = true)
 --   may assign an explicit role and approved status.
 CREATE OR REPLACE FUNCTION public.handle_new_user()
 RETURNS TRIGGER
@@ -329,7 +495,7 @@ AS $$
 DECLARE
   v_requested_role TEXT;
   v_requested_status TEXT;
-  v_assigned_role TEXT := 'user';
+  v_assigned_role TEXT := 'viewer';
   v_assigned_status TEXT := 'pending';
   v_is_active BOOLEAN := FALSE;
   v_base_username TEXT;
@@ -341,17 +507,19 @@ BEGIN
   v_requested_status := COALESCE(NEW.raw_app_meta_data->>'account_status', '');
 
   IF COALESCE((NEW.raw_app_meta_data->>'provisioned_by_admin')::BOOLEAN, FALSE) = TRUE THEN
-    IF v_requested_role IN ('admin', 'supervisor', 'user') THEN
+    IF v_requested_role IN ('admin', 'supervisor', 'member', 'viewer') THEN
       v_assigned_role := v_requested_role;
+    ELSIF v_requested_role = 'user' THEN
+      v_assigned_role := 'viewer';
     END IF;
-    IF v_requested_status IN ('pending', 'approved', 'rejected', 'suspended') THEN
+    IF v_requested_status IN ('pending', 'approved', 'rejected', 'suspended', 'deactivated') THEN
       v_assigned_status := v_requested_status;
     ELSE
       v_assigned_status := 'approved';
     END IF;
     v_is_active := (v_assigned_status = 'approved');
   ELSE
-    v_assigned_role := 'user';
+    v_assigned_role := 'viewer';
     v_assigned_status := 'pending';
     v_is_active := FALSE;
   END IF;
@@ -604,12 +772,12 @@ CREATE POLICY "fund_settings_update_admin_supervisor"
   USING (public.has_any_role(ARRAY['admin', 'supervisor']))
   WITH CHECK (public.has_any_role(ARRAY['admin', 'supervisor']));
 
--- 4.3 family_members policies (approved users only)
+-- 4.3 family_members policies (scoped for 'member' role to their personal record)
 DROP POLICY IF EXISTS "family_members_select_active" ON public.family_members;
 CREATE POLICY "family_members_select_active"
   ON public.family_members FOR SELECT
   TO authenticated
-  USING (public.is_approved_user());
+  USING (public.can_access_family_member(id, phone));
 
 DROP POLICY IF EXISTS "family_members_insert_admin_supervisor" ON public.family_members;
 CREATE POLICY "family_members_insert_admin_supervisor"
@@ -630,12 +798,19 @@ CREATE POLICY "family_members_delete_admin_supervisor"
   TO authenticated
   USING (public.has_any_role(ARRAY['admin', 'supervisor']));
 
--- 4.4 monthly_payments policies (approved users only)
+-- 4.4 monthly_payments policies (scoped for 'member' role to their personal payments)
 DROP POLICY IF EXISTS "monthly_payments_select_active" ON public.monthly_payments;
 CREATE POLICY "monthly_payments_select_active"
   ON public.monthly_payments FOR SELECT
   TO authenticated
-  USING (public.is_approved_user());
+  USING (
+    EXISTS (
+      SELECT 1
+      FROM public.family_members fm
+      WHERE fm.id = monthly_payments.member_id
+        AND public.can_access_family_member(fm.id, fm.phone)
+    )
+  );
 
 DROP POLICY IF EXISTS "monthly_payments_insert_admin_supervisor" ON public.monthly_payments;
 CREATE POLICY "monthly_payments_insert_admin_supervisor"
@@ -656,12 +831,23 @@ CREATE POLICY "monthly_payments_delete_admin_supervisor"
   TO authenticated
   USING (public.has_any_role(ARRAY['admin', 'supervisor']));
 
--- 4.5 payment_attachments policies (approved users only)
+-- 4.5 payment_attachments policies (scoped for 'member' role to their personal attachments)
 DROP POLICY IF EXISTS "payment_attachments_select_active" ON public.payment_attachments;
 CREATE POLICY "payment_attachments_select_active"
   ON public.payment_attachments FOR SELECT
   TO authenticated
-  USING (public.is_approved_user());
+  USING (
+    public.has_any_role(ARRAY['admin', 'supervisor', 'viewer'])
+    OR (
+      member_id IS NOT NULL
+      AND EXISTS (
+        SELECT 1
+        FROM public.family_members fm
+        WHERE fm.id = payment_attachments.member_id
+          AND public.can_access_family_member(fm.id, fm.phone)
+      )
+    )
+  );
 
 DROP POLICY IF EXISTS "payment_attachments_insert_admin_supervisor" ON public.payment_attachments;
 CREATE POLICY "payment_attachments_insert_admin_supervisor"
@@ -675,12 +861,12 @@ CREATE POLICY "payment_attachments_delete_admin_supervisor"
   TO authenticated
   USING (public.has_any_role(ARRAY['admin', 'supervisor']));
 
--- 4.6 activity_logs policies (approved users read-only; inserts via triggers & server functions)
+-- 4.6 activity_logs policies (admin, supervisor, viewer read-only; inserts via triggers & server functions)
 DROP POLICY IF EXISTS "activity_logs_select_active" ON public.activity_logs;
 CREATE POLICY "activity_logs_select_active"
   ON public.activity_logs FOR SELECT
   TO authenticated
-  USING (public.is_approved_user());
+  USING (public.has_any_role(ARRAY['admin', 'supervisor', 'viewer']));
 
 -- 4.7 password_recovery_requests policies (approved admins only; requests created via server API)
 DROP POLICY IF EXISTS "password_recovery_admin_select" ON public.password_recovery_requests;
@@ -719,7 +905,16 @@ CREATE POLICY "fund_attachments_read_active"
   TO authenticated
   USING (
     bucket_id = 'fund-attachments'
-    AND public.is_approved_user()
+    AND (
+      public.has_any_role(ARRAY['admin', 'supervisor', 'viewer'])
+      OR EXISTS (
+        SELECT 1
+        FROM public.payment_attachments pa
+        JOIN public.family_members fm ON fm.id = pa.member_id
+        WHERE pa.storage_path = storage.objects.name
+          AND public.can_access_family_member(fm.id, fm.phone)
+      )
+    )
   );
 
 DROP POLICY IF EXISTS "fund_attachments_upload_admin_supervisor" ON storage.objects;

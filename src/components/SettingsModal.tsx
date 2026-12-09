@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { User } from '@supabase/supabase-js';
 import {
   Check,
   Copy,
+  Edit3,
   KeyRound,
   RotateCcw,
   Shield,
@@ -19,6 +20,7 @@ import {
   TotpEnrollmentResult,
   TotpFactorSummary,
   unenrollTotpFactor,
+  updateOwnProfile,
   verifyTotpCode,
 } from '../supabase';
 import {
@@ -28,7 +30,11 @@ import {
   UserFund,
   UserProfile,
 } from '../types';
-import { checkStrongPassword } from '../utils/format';
+import {
+  checkStrongPassword,
+  isValidBahrainPhone,
+  normalizeBahrainPhone,
+} from '../utils/format';
 import { ACCOUNT_STATUS_LABELS, ROLE_LABELS } from '../utils/permissions';
 
 interface SettingsModalProps {
@@ -43,6 +49,7 @@ interface SettingsModalProps {
     fundName: string;
     reminderTemplate: string;
   }) => Promise<void>;
+  onProfileUpdated?: () => Promise<void>;
 }
 
 const TEMPLATE_TOKENS = [
@@ -63,11 +70,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   canEditFundSettings,
   onClose,
   onSave,
+  onProfileUpdated,
 }) => {
   const [fundName, setFundName] = useState(fund.fundName);
   const [reminderTemplate, setReminderTemplate] = useState(fund.reminderTemplate);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Personal profile editing (full name + Bahrain mobile number)
+  const [showProfileForm, setShowProfileForm] = useState(false);
+  const [profileFullName, setProfileFullName] = useState('');
+  const [profilePhone, setProfilePhone] = useState('');
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [profileError, setProfileError] = useState<string | null>(null);
+  const [profileSuccess, setProfileSuccess] = useState(false);
 
   // Change password state (verified with current password)
   const [showPasswordForm, setShowPasswordForm] = useState(false);
@@ -88,6 +104,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [mfaSuccess, setMfaSuccess] = useState<string | null>(null);
   const [copiedSecret, setCopiedSecret] = useState(false);
 
+  const normalizedProfilePhone = useMemo(
+    () => (profilePhone.trim() ? normalizeBahrainPhone(profilePhone) : ''),
+    [profilePhone]
+  );
+  const isProfilePhoneValid = useMemo(
+    () => Boolean(normalizedProfilePhone) && isValidBahrainPhone(normalizedProfilePhone),
+    [normalizedProfilePhone]
+  );
+
   const refreshMfaFactors = useCallback(async () => {
     setLoadingMfa(true);
     try {
@@ -105,6 +130,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setFundName(fund.fundName);
     setReminderTemplate(fund.reminderTemplate);
     setError(null);
+    setShowProfileForm(false);
+    setProfileFullName(profile?.fullName || '');
+    setProfilePhone(profile?.phone || '');
+    setProfileError(null);
+    setProfileSuccess(false);
     setShowPasswordForm(false);
     setCurrentPassword('');
     setNewPassword('');
@@ -116,9 +146,38 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setMfaError(null);
     setMfaSuccess(null);
     void refreshMfaFactors();
-  }, [isOpen, fund, refreshMfaFactors]);
+  }, [isOpen, fund, profile?.fullName, profile?.phone, refreshMfaFactors]);
 
   if (!isOpen) return null;
+
+  const handleProfileSave = async () => {
+    setProfileError(null);
+    setProfileSuccess(false);
+    const trimmedName = profileFullName.trim();
+    if (trimmedName.length < FIELD_LIMITS.FULL_NAME_MIN) {
+      setProfileError('يرجى إدخال الاسم الكامل (حرفين على الأقل).');
+      return;
+    }
+    if (!isProfilePhoneValid) {
+      setProfileError('يرجى إدخال رقم جوال بحريني صحيح (8 أرقام، مثال: 33123456 أو +97333123456).');
+      return;
+    }
+    setSavingProfile(true);
+    try {
+      await updateOwnProfile({
+        fullName: trimmedName,
+        phone: normalizedProfilePhone,
+      });
+      setProfileSuccess(true);
+      if (onProfileUpdated) {
+        await onProfileUpdated();
+      }
+    } catch (err) {
+      setProfileError(err instanceof Error ? err.message : 'تعذّر تحديث بيانات الحساب.');
+    } finally {
+      setSavingProfile(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -289,7 +348,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <span className="text-slate-600">مستوى الصلاحية</span>
               <span className="inline-flex items-center gap-1.5 font-semibold text-teal-800">
                 <Shield className="w-3.5 h-3.5" />
-                <span>{profile ? ROLE_LABELS[profile.role] : ROLE_LABELS.user}</span>
+                <span>{profile ? ROLE_LABELS[profile.role] : ROLE_LABELS.viewer}</span>
               </span>
             </div>
             <div className="flex items-center justify-between py-3 px-4">
@@ -304,10 +363,95 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
 
+          {/* Edit Own Account Details (Full Name & Bahrain Phone) */}
+          <div className="space-y-3">
+            <button
+              type="button"
+              onClick={() => {
+                setShowProfileForm((v) => !v);
+                setProfileError(null);
+                setProfileSuccess(false);
+              }}
+              className="inline-flex items-center gap-2 text-sm font-semibold text-teal-800 hover:text-teal-900 cursor-pointer"
+            >
+              <Edit3 className="w-4 h-4" />
+              <span>
+                {showProfileForm ? 'إخفاء تعديل البيانات الشخصية' : 'تعديل الاسم ورقم الجوال الشخصي'}
+              </span>
+            </button>
+
+            {showProfileForm && (
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
+                {profileError && (
+                  <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+                    {profileError}
+                  </p>
+                )}
+                {profileSuccess && (
+                  <p className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2 flex items-center gap-1.5">
+                    <Check className="w-4 h-4 shrink-0" />
+                    <span>تم تحديث بياناتك الشخصية ورقم الدخول بنجاح.</span>
+                  </p>
+                )}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1">
+                      الاسم الكامل
+                    </label>
+                    <input
+                      type="text"
+                      minLength={FIELD_LIMITS.FULL_NAME_MIN}
+                      maxLength={FIELD_LIMITS.FULL_NAME_MAX}
+                      value={profileFullName}
+                      onChange={(e) => setProfileFullName(e.target.value)}
+                      className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1">
+                      رقم الجوال البحريني (+973)
+                    </label>
+                    <input
+                      type="tel"
+                      value={profilePhone}
+                      onChange={(e) => setProfilePhone(e.target.value)}
+                      placeholder="33123456"
+                      dir="ltr"
+                      className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm font-mono text-left"
+                    />
+                  </div>
+                </div>
+                {normalizedProfilePhone && (
+                  <p className="text-[11px] text-slate-500">
+                    {isProfilePhoneValid ? (
+                      <span className="text-teal-700">
+                        رقم الدخول الجديد:{' '}
+                        <span className="font-mono font-semibold" dir="ltr">
+                          {normalizedProfilePhone}
+                        </span>
+                      </span>
+                    ) : (
+                      <span className="text-amber-700">يرجى إدخال 8 أرقام بحرينية صحيحة.</span>
+                    )}
+                  </p>
+                )}
+                <button
+                  type="button"
+                  disabled={savingProfile}
+                  onClick={() => void handleProfileSave()}
+                  className="h-10 px-4 bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer"
+                >
+                  {savingProfile ? 'جارٍ الحفظ...' : 'حفظ البيانات الشخصية'}
+                </button>
+              </div>
+            )}
+          </div>
+
           {!canEditFundSettings && (
             <div className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-4 py-3">
-              صلاحيتك الحالية (للقراءة فقط) لا تسمح بتعديل اسم الصندوق أو قالب التذكير، ولكن يمكنك
-              تغيير كلمة مرورك وتفعيل المصادقة الثنائية أدناه.
+              صلاحيتك الحالية ({profile ? ROLE_LABELS[profile.role] : ROLE_LABELS.viewer}) لا تسمح
+              بتعديل اسم الصندوق أو قالب التذكير، ولكن يمكنك تحديث بياناتك الشخصية وتغيير كلمة
+              مرورك وتفعيل المصادقة الثنائية.
             </div>
           )}
 
@@ -598,6 +742,27 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </button>
             )}
           </div>
+
+          {/* Administrator Account Recovery Guidance (Admins Only) */}
+          {profile?.role === 'admin' && (
+            <div className="pt-4 border-t border-slate-200">
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-2 text-xs text-slate-600 leading-relaxed">
+                <div className="font-bold text-slate-900 flex items-center gap-1.5">
+                  <Shield className="w-4 h-4 text-teal-700" />
+                  <span>إجراء استعادة حساب مدير النظام الآمن</span>
+                </div>
+                <p>
+                  يمنع النظام حذف أو تعليق آخر مدير نشط تلقائياً. ولضمان استمرارية الوصول، يُنصح
+                  بتعيين مدير احتياطي ثانٍ موثوق من تبويب <strong>الإدارة والسجل</strong>.
+                </p>
+                <p>
+                  في حال فقدان كلمة مرور المدير الوحيد، يمكن لصاحب مشروع Supabase إعادة تعيين كلمة
+                  المرور مباشرة من <strong>Supabase Dashboard &rarr; Authentication &rarr; Users</strong>{' '}
+                  (راجع دليل الاستعادة في <code className="font-mono">README.md</code>).
+                </p>
+              </div>
+            </div>
+          )}
 
           <div className="pt-2 flex items-center gap-3 sticky bottom-0 bg-white pb-safe">
             {canEditFundSettings && (

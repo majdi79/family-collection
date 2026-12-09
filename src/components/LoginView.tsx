@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
@@ -22,6 +22,7 @@ import {
   AuthActionError,
   changeOwnPassword,
   clearRememberedUsername,
+  fetchBootstrapStatus,
   getRememberedUsername,
   isSupabaseConfigured,
   mapAuthErrorToArabic,
@@ -42,13 +43,33 @@ type AuthMode = 'login' | 'register' | 'recovery';
 interface LoginViewProps {
   passwordRecoveryMode?: boolean;
   onRecoveryComplete?: () => void;
+  onOpenAdminSetup?: () => void;
 }
 
 export const LoginView: React.FC<LoginViewProps> = ({
   passwordRecoveryMode = false,
   onRecoveryComplete,
+  onOpenAdminSetup,
 }) => {
   const [mode, setMode] = useState<AuthMode>('login');
+  const [needsInitialAdminSetup, setNeedsInitialAdminSetup] = useState(false);
+
+  useEffect(() => {
+    if (!isSupabaseConfigured) return;
+    let active = true;
+    void fetchBootstrapStatus()
+      .then((res) => {
+        if (active && res.serverReady && !res.initialized) {
+          setNeedsInitialAdminSetup(true);
+        }
+      })
+      .catch(() => {
+        // ignore status check failure
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Login / Register state
   const [fullName, setFullName] = useState('');
@@ -281,15 +302,19 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 <ol className="list-decimal pr-5 space-y-2 text-xs text-slate-700 leading-relaxed">
                   <li>
                     نفّذ محتوى الملف <span className="font-mono font-bold">supabase_setup.sql</span>{' '}
-                    (أو <span className="font-mono font-bold">supabase_phone_auth_migration.sql</span>)
+                    (أو <span className="font-mono font-bold">supabase_admin_setup_migration.sql</span>)
                     داخل <strong>Supabase SQL Editor</strong>.
                   </li>
                   <li>
                     أضف المتغيرات <span className="font-mono font-semibold">VITE_SUPABASE_URL</span>{' '}
                     و <span className="font-mono font-semibold">VITE_SUPABASE_ANON_KEY</span>{' '}
-                    ومفاتيح الخادم في Vercel.
+                    ومفاتيح الخادم (<span className="font-mono font-semibold">SUPABASE_SERVICE_ROLE_KEY</span>{' '}
+                    و <span className="font-mono font-semibold">ADMIN_BOOTSTRAP_SECRET</span>) في Vercel.
                   </li>
-                  <li>سجّل حساب المدير وقم بترقيته بأمان عبر استعلام التهيئة في Supabase SQL Editor.</li>
+                  <li>
+                    افتح صفحة التهيئة الأولية <span className="font-mono font-semibold">/setup-admin</span>{' '}
+                    لإنشاء حساب مدير النظام الأول لمرة واحدة فقط.
+                  </li>
                 </ol>
               </div>
             ) : passwordRecoveryMode ? (
@@ -539,6 +564,25 @@ export const LoginView: React.FC<LoginViewProps> = ({
               </div>
             ) : (
               <>
+                {needsInitialAdminSetup && onOpenAdminSetup && (
+                  <div className="mb-5 bg-teal-50 border border-teal-200 rounded-xl p-3.5 space-y-2">
+                    <div className="text-xs font-bold text-teal-950 flex items-center gap-1.5">
+                      <ShieldCheck className="w-4 h-4 text-teal-700 shrink-0" />
+                      <span>لم يتم تهيئة مدير النظام الأول بعد</span>
+                    </div>
+                    <p className="text-[11px] text-teal-900 leading-relaxed">
+                      يمكنك إعداد حساب مدير النظام الأول مرة واحدة فقط عبر صفحة التهيئة المحمية.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={onOpenAdminSetup}
+                      className="h-9 px-3 bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold rounded-lg cursor-pointer"
+                    >
+                      فتح صفحة إعداد مدير النظام (/setup-admin)
+                    </button>
+                  </div>
+                )}
+
                 <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-xl mb-6">
                   <button
                     type="button"
