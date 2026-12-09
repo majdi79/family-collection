@@ -4,12 +4,20 @@ import {
   AlertTriangle,
   Bell,
   CalendarCheck2,
+  Check,
+  Clock,
   Database,
+  Eye,
+  EyeOff,
   FileBarChart2,
+  KeyRound,
+  Lock,
   LogOut,
   RefreshCw,
   Settings,
+  ShieldAlert,
   ShieldCheck,
+  Smartphone,
   UserPlus,
   Users,
 } from 'lucide-react';
@@ -45,6 +53,7 @@ const SettingsModal = lazy(() =>
   import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
 );
 import {
+  changeOwnPassword,
   createAttachmentSignedUrl,
   createMember,
   deleteMemberAndPayments,
@@ -52,7 +61,10 @@ import {
   extractDisplayUsername,
   fetchAllFundData,
   fetchUserProfile,
+  getMfaAssuranceLevel,
   isSupabaseConfigured,
+  listTotpFactors,
+  mapAuthErrorToArabic,
   recordReminderSent,
   saveMonthlyPayment,
   saveRememberedUsername,
@@ -62,6 +74,7 @@ import {
   updateFundSettings,
   updateMember,
   uploadPaymentAttachment,
+  verifyTotpCode,
 } from './supabase';
 import {
   ActiveTab,
@@ -69,6 +82,7 @@ import {
   DatabaseConnectionState,
   DEFAULT_REMINDER_TEMPLATE,
   FamilyMember,
+  FIELD_LIMITS,
   FIXED_CURRENCY,
   FIXED_CURRENCY_LABEL,
   MonthlyPayment,
@@ -77,13 +91,19 @@ import {
   UserProfile,
 } from './types';
 import {
+  checkStrongPassword,
   getCurrentMonthKey,
   getTodayIsoDate,
   isMemberApplicableForMonth,
   resolveMemberMonthEntry,
   ResolvedMonthEntry,
 } from './utils/format';
-import { getRolePermissions, ROLE_LABELS } from './utils/permissions';
+import {
+  ACCOUNT_STATUS_DESCRIPTIONS,
+  ACCOUNT_STATUS_LABELS,
+  getRolePermissions,
+  ROLE_LABELS,
+} from './utils/permissions';
 
 const TAB_META: Record<ActiveTab, { label: string; shortLabel: string; title: string }> = {
   ledger: { label: 'التحصيل الشهري', shortLabel: 'التحصيل', title: 'التحصيل الشهري' },
@@ -98,6 +118,21 @@ export default function App() {
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [passwordRecoveryMode, setPasswordRecoveryMode] = useState(false);
+
+  // TOTP MFA (AAL2) challenge state
+  const [mfaChecked, setMfaChecked] = useState(false);
+  const [mfaRequired, setMfaRequired] = useState(false);
+  const [mfaFactorId, setMfaFactorId] = useState<string | null>(null);
+  const [mfaCode, setMfaCode] = useState('');
+  const [mfaError, setMfaError] = useState<string | null>(null);
+  const [mfaVerifying, setMfaVerifying] = useState(false);
+
+  // Forced password change state (after admin temporary password reset)
+  const [forcedNewPassword, setForcedNewPassword] = useState('');
+  const [forcedConfirmPassword, setForcedConfirmPassword] = useState('');
+  const [showForcedPassword, setShowForcedPassword] = useState(false);
+  const [forcedPasswordError, setForcedPasswordError] = useState<string | null>(null);
+  const [forcedPasswordSaving, setForcedPasswordSaving] = useState(false);
 
   const [dbState, setDbState] = useState<DatabaseConnectionState>(
     isSupabaseConfigured ? 'connecting' : 'unconfigured'
@@ -139,6 +174,7 @@ export default function App() {
   useEffect(() => {
     if (!supabase) {
       setAuthReady(true);
+      setMfaChecked(true);
       setDataLoading(false);
       setDbState('unconfigured');
       return;
@@ -151,12 +187,12 @@ export default function App() {
       const sessionUser = data.session?.user ?? null;
       if (sessionUser) {
         saveRememberedUsername(extractDisplayUsername(sessionUser));
+      } else {
+        setMfaChecked(true);
+        setDataLoading(false);
       }
       setUser(sessionUser);
       setAuthReady(true);
-      if (!sessionUser) {
-        setDataLoading(false);
-      }
     });
 
     const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
@@ -174,6 +210,14 @@ export default function App() {
         setPayments([]);
         setAttachments([]);
         setActivityLogs([]);
+        setMfaRequired(false);
+        setMfaFactorId(null);
+        setMfaCode('');
+        setMfaError(null);
+        setMfaChecked(true);
+        setForcedNewPassword('');
+        setForcedConfirmPassword('');
+        setForcedPasswordError(null);
         setDataLoading(false);
       }
       setUser(nextUser);
@@ -186,6 +230,52 @@ export default function App() {
     };
   }, []);
 
+  // Check TOTP MFA AAL2 requirement whenever an authenticated user is present
+  useEffect(() => {
+    if (!authReady) return;
+    if (!user || passwordRecoveryMode) {
+      setMfaChecked(true);
+      setMfaRequired(false);
+      setMfaFactorId(null);
+      return;
+    }
+
+    let cancelled = false;
+    setMfaChecked(false);
+
+    void (async () => {
+      try {
+        const aal = await getMfaAssuranceLevel();
+        if (cancelled) return;
+        if (aal.nextLevel === 'aal2' && aal.currentLevel !== 'aal2') {
+          const factors = await listTotpFactors();
+          if (cancelled) return;
+          const verified = factors.find((f) => f.status === 'verified');
+          if (verified) {
+            setMfaFactorId(verified.id);
+            setMfaRequired(true);
+            setDataLoading(false);
+            setMfaChecked(true);
+            return;
+          }
+        }
+        setMfaRequired(false);
+        setMfaFactorId(null);
+        setMfaChecked(true);
+      } catch {
+        if (!cancelled) {
+          setMfaRequired(false);
+          setMfaFactorId(null);
+          setMfaChecked(true);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user?.id, passwordRecoveryMode]);
+
   const loadWorkspaceData = useCallback(
     async (authUser: User, showLoadingSkeleton = false) => {
       if (showLoadingSkeleton) setDataLoading(true);
@@ -195,9 +285,26 @@ export default function App() {
         const userProfile = await fetchUserProfile(authUser.id);
         setProfile(userProfile);
 
-        if (!userProfile.isActive) {
-          setDbState('error');
-          setDbError('حسابك معطّل حالياً. يرجى التواصل مع مدير النظام لإعادة تفعيله.');
+        // Enforce strict administrator approval gate before querying any family records
+        if (userProfile.accountStatus !== 'approved' || !userProfile.isActive) {
+          setFund(null);
+          setMembers([]);
+          setPayments([]);
+          setAttachments([]);
+          setActivityLogs([]);
+          setDbState('connected');
+          setDataLoading(false);
+          return;
+        }
+
+        // Enforce forced password update before unlocking workspace records
+        if (userProfile.mustChangePassword) {
+          setFund(null);
+          setMembers([]);
+          setPayments([]);
+          setAttachments([]);
+          setActivityLogs([]);
+          setDbState('connected');
           setDataLoading(false);
           return;
         }
@@ -222,9 +329,9 @@ export default function App() {
     []
   );
 
-  // Initial data load & Realtime multi-user sync after login
+  // Initial data load & Realtime multi-user sync after login & MFA verification
   useEffect(() => {
-    if (!authReady || !user || passwordRecoveryMode) return;
+    if (!authReady || !user || passwordRecoveryMode || !mfaChecked || mfaRequired) return;
 
     void loadWorkspaceData(user, true);
 
@@ -245,7 +352,7 @@ export default function App() {
       }
       unsubRealtime();
     };
-  }, [authReady, user, passwordRecoveryMode, loadWorkspaceData]);
+  }, [authReady, user, passwordRecoveryMode, mfaChecked, mfaRequired, loadWorkspaceData]);
 
   // Keep open PaymentModal entry synced with realtime payments updates
   useEffect(() => {
@@ -261,6 +368,10 @@ export default function App() {
   }, [members, payments]);
 
   const permissions = useMemo(() => getRolePermissions(profile?.role), [profile?.role]);
+  const forcedPasswordStrength = useMemo(
+    () => checkStrongPassword(forcedNewPassword),
+    [forcedNewPassword]
+  );
 
   // Count unpaid/partial members for selected month
   const pendingCount = useMemo(() => {
@@ -275,6 +386,50 @@ export default function App() {
       return resolved.remainingAmount > 0 ? count + 1 : count;
     }, 0);
   }, [members, payments, selectedMonth]);
+
+  const handleVerifyMfaChallenge = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!mfaFactorId) return;
+    setMfaError(null);
+    setMfaVerifying(true);
+    try {
+      await verifyTotpCode(mfaFactorId, mfaCode);
+      setMfaCode('');
+      setMfaRequired(false);
+    } catch (err) {
+      setMfaError(mapAuthErrorToArabic(err).message);
+    } finally {
+      setMfaVerifying(false);
+    }
+  };
+
+  const handleForcedPasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user) return;
+    setForcedPasswordError(null);
+    if (!forcedPasswordStrength.isValid) {
+      setForcedPasswordError(
+        forcedPasswordStrength.errorMessage || 'كلمة المرور لا تستوفي شروط الأمان.'
+      );
+      return;
+    }
+    if (forcedNewPassword !== forcedConfirmPassword) {
+      setForcedPasswordError('كلمتا المرور غير متطابقتين.');
+      return;
+    }
+    setForcedPasswordSaving(true);
+    try {
+      await changeOwnPassword(forcedNewPassword);
+      setForcedNewPassword('');
+      setForcedConfirmPassword('');
+      showToast('تم تعيين كلمة المرور الجديدة بنجاح.');
+      await loadWorkspaceData(user, true);
+    } catch (err) {
+      setForcedPasswordError(mapAuthErrorToArabic(err).message);
+    } finally {
+      setForcedPasswordSaving(false);
+    }
+  };
 
   if (!authReady) {
     return (
@@ -310,7 +465,309 @@ export default function App() {
     );
   }
 
-  if (dbState === 'error' && !profile?.isActive && dbError) {
+  if (!mfaChecked) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6" dir="rtl">
+        <div className="text-center space-y-2">
+          <p className="text-lg font-bold font-display text-slate-900">صندوق العائلة</p>
+          <p className="text-sm text-slate-500">جارٍ التحقق من حالة الأمان...</p>
+        </div>
+      </div>
+    );
+  }
+
+  // Gate 1: Optional Authenticator App TOTP MFA Challenge (AAL2)
+  if (mfaRequired && mfaFactorId) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4 sm:p-6" dir="rtl">
+        <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-6">
+          <div className="space-y-2 text-center">
+            <div className="w-12 h-12 mx-auto rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center">
+              <Smartphone className="w-6 h-6" />
+            </div>
+            <h1 className="text-xl font-bold font-display text-slate-900">
+              التحقق عبر تطبيق المصادقة
+            </h1>
+            <p className="text-sm text-slate-500 leading-relaxed">
+              أدخل الرمز المكوّن من 6 أرقام من تطبيق المصادقة (مثل Google Authenticator أو Authy) لإكمال تسجيل الدخول.
+            </p>
+          </div>
+
+          {mfaError && (
+            <div className="bg-red-50 border border-red-200 rounded-xl p-3.5 text-sm text-red-800 flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-700" />
+              <span>{mfaError}</span>
+            </div>
+          )}
+
+          <form onSubmit={handleVerifyMfaChallenge} className="space-y-4">
+            <div className="space-y-1.5">
+              <label htmlFor="mfa-code" className="block text-sm font-medium text-slate-700">
+                رمز التحقق (6 أرقام)
+              </label>
+              <input
+                id="mfa-code"
+                type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                maxLength={6}
+                required
+                autoFocus
+                value={mfaCode}
+                onChange={(e) => setMfaCode(e.target.value)}
+                placeholder="123456"
+                dir="ltr"
+                className="w-full h-12 px-4 rounded-xl border border-slate-300 bg-white text-center text-xl tracking-[0.4em] font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-700/20 focus:border-teal-700"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={mfaVerifying}
+              className="w-full h-11 bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white font-semibold rounded-xl text-sm transition-colors cursor-pointer"
+            >
+              {mfaVerifying ? 'جارٍ التحقق...' : 'تأكيد الرمز والدخول'}
+            </button>
+          </form>
+
+          <button
+            type="button"
+            onClick={() => void signOutUser()}
+            className="w-full h-10 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-sm font-medium rounded-xl inline-flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <LogOut className="w-4 h-4" />
+            <span>تسجيل الخروج</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // Gate 2: Administrator Approval / Account Status Enforcement Gate
+  if (profile && (profile.accountStatus !== 'approved' || !profile.isActive)) {
+    const status = profile.accountStatus === 'approved' ? 'suspended' : profile.accountStatus;
+    const isPending = status === 'pending';
+    const isRejected = status === 'rejected';
+
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4 sm:p-6" dir="rtl">
+        <div className="w-full max-w-lg bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-6">
+          <div className="flex items-start gap-3.5">
+            <div
+              className={`w-12 h-12 rounded-xl flex items-center justify-center shrink-0 ${
+                isPending
+                  ? 'bg-amber-50 text-amber-700'
+                  : isRejected
+                  ? 'bg-red-50 text-red-700'
+                  : 'bg-slate-100 text-slate-700'
+              }`}
+            >
+              {isPending ? (
+                <Clock className="w-6 h-6" />
+              ) : isRejected ? (
+                <ShieldAlert className="w-6 h-6" />
+              ) : (
+                <Lock className="w-6 h-6" />
+              )}
+            </div>
+            <div className="space-y-1">
+              <div className="text-xs font-semibold text-slate-500">
+                حالة الحساب: {ACCOUNT_STATUS_LABELS[status]}
+              </div>
+              <h1 className="text-xl font-bold font-display text-slate-900">
+                {isPending
+                  ? 'حسابك بانتظار موافقة مدير النظام'
+                  : isRejected
+                  ? 'تم رفض طلب التسجيل'
+                  : 'تم تعليق حسابك مؤقتاً'}
+              </h1>
+            </div>
+          </div>
+
+          <p className="text-sm text-slate-600 leading-relaxed">
+            {ACCOUNT_STATUS_DESCRIPTIONS[status]}
+          </p>
+
+          {profile.statusReason && (
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 text-sm text-slate-700">
+              <span className="font-semibold text-slate-900">ملاحظة الإدارة: </span>
+              <span>{profile.statusReason}</span>
+            </div>
+          )}
+
+          <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-1.5 text-xs text-slate-600">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-slate-500">الاسم المسجل</span>
+              <span className="font-semibold text-slate-900">
+                {profile.fullName || profile.username}
+              </span>
+            </div>
+            {profile.phone && (
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500">رقم الجوال</span>
+                <span className="font-mono font-semibold text-slate-900" dir="ltr">
+                  {profile.phone}
+                </span>
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            {!isRejected && (
+              <button
+                type="button"
+                onClick={() => void loadWorkspaceData(user, true)}
+                className="h-10 px-4 bg-teal-700 hover:bg-teal-800 text-white text-sm font-medium rounded-lg inline-flex items-center gap-2 cursor-pointer"
+              >
+                <RefreshCw className="w-4 h-4" />
+                <span>تحديث حالة الحساب</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void signOutUser()}
+              className="h-10 px-4 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-sm font-medium rounded-lg inline-flex items-center gap-2 cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>تسجيل الخروج</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Gate 3: Mandatory Password Change (issued after admin password recovery or reset)
+  if (profile && profile.accountStatus === 'approved' && profile.mustChangePassword) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4 sm:p-6" dir="rtl">
+        <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-6">
+          <div className="space-y-2 text-center">
+            <div className="w-12 h-12 mx-auto rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center">
+              <KeyRound className="w-6 h-6" />
+            </div>
+            <h1 className="text-xl font-bold font-display text-slate-900">
+              تعيين كلمة مرور شخصية جديدة
+            </h1>
+            <p className="text-sm text-slate-500 leading-relaxed">
+              تم تسجيل دخولك بكلمة مرور مؤقتة من قِبل مدير النظام. لحماية حسابك وسجلات العائلة، يرجى تعيين كلمة مرور جديدة قوية للمتابعة.
+            </p>
+          </div>
+
+          {forcedPasswordError && (
+            <div className="bg-red-50 border border-red-200 rounded-xl p-3.5 text-sm text-red-800 flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-700" />
+              <span>{forcedPasswordError}</span>
+            </div>
+          )}
+
+          <form onSubmit={handleForcedPasswordSubmit} className="space-y-4">
+            <div className="space-y-1.5">
+              <label htmlFor="forced-new-pw" className="block text-sm font-medium text-slate-700">
+                كلمة المرور الجديدة
+              </label>
+              <div className="relative">
+                <input
+                  id="forced-new-pw"
+                  type={showForcedPassword ? 'text' : 'password'}
+                  required
+                  minLength={FIELD_LIMITS.PASSWORD_MIN}
+                  maxLength={FIELD_LIMITS.PASSWORD_MAX}
+                  autoComplete="new-password"
+                  value={forcedNewPassword}
+                  onChange={(e) => setForcedNewPassword(e.target.value)}
+                  dir="ltr"
+                  className="w-full h-11 pr-3.5 pl-11 rounded-xl border border-slate-300 bg-white text-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-teal-700/20 focus:border-teal-700"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowForcedPassword((v) => !v)}
+                  aria-label={showForcedPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+                  className="absolute left-2 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-slate-600 cursor-pointer"
+                >
+                  {showForcedPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5 pt-1 text-[11px]">
+                <span
+                  className={`inline-flex items-center gap-1 ${
+                    forcedPasswordStrength.hasMinLength ? 'text-emerald-700' : 'text-slate-400'
+                  }`}
+                >
+                  <Check className="w-3 h-3" />
+                  <span>{FIELD_LIMITS.PASSWORD_MIN} أحرف على الأقل</span>
+                </span>
+                <span
+                  className={`inline-flex items-center gap-1 ${
+                    forcedPasswordStrength.hasUpper ? 'text-emerald-700' : 'text-slate-400'
+                  }`}
+                >
+                  <Check className="w-3 h-3" />
+                  <span>حرف إنجليزي كبير (A-Z)</span>
+                </span>
+                <span
+                  className={`inline-flex items-center gap-1 ${
+                    forcedPasswordStrength.hasLower ? 'text-emerald-700' : 'text-slate-400'
+                  }`}
+                >
+                  <Check className="w-3 h-3" />
+                  <span>حرف إنجليزي صغير (a-z)</span>
+                </span>
+                <span
+                  className={`inline-flex items-center gap-1 ${
+                    forcedPasswordStrength.hasDigit ? 'text-emerald-700' : 'text-slate-400'
+                  }`}
+                >
+                  <Check className="w-3 h-3" />
+                  <span>رقم واحد على الأقل</span>
+                </span>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="forced-confirm-pw"
+                className="block text-sm font-medium text-slate-700"
+              >
+                تأكيد كلمة المرور الجديدة
+              </label>
+              <input
+                id="forced-confirm-pw"
+                type={showForcedPassword ? 'text' : 'password'}
+                required
+                minLength={FIELD_LIMITS.PASSWORD_MIN}
+                maxLength={FIELD_LIMITS.PASSWORD_MAX}
+                autoComplete="new-password"
+                value={forcedConfirmPassword}
+                onChange={(e) => setForcedConfirmPassword(e.target.value)}
+                dir="ltr"
+                className="w-full h-11 px-3.5 rounded-xl border border-slate-300 bg-white text-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-teal-700/20 focus:border-teal-700"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={forcedPasswordSaving}
+              className="w-full h-11 bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white font-semibold rounded-xl text-sm transition-colors cursor-pointer"
+            >
+              {forcedPasswordSaving ? 'جارٍ الحفظ...' : 'حفظ كلمة المرور والمتابعة'}
+            </button>
+          </form>
+
+          <button
+            type="button"
+            onClick={() => void signOutUser()}
+            className="w-full h-10 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-sm font-medium rounded-xl inline-flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <LogOut className="w-4 h-4" />
+            <span>تسجيل الخروج</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (dbState === 'error' && !profile && dbError) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6" dir="rtl">
         <div className="w-full max-w-lg bg-white border border-slate-200 rounded-2xl p-8 space-y-5">

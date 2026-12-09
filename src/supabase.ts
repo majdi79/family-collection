@@ -1,5 +1,6 @@
 import { createClient, SupabaseClient, User } from '@supabase/supabase-js';
 import {
+  AccountStatus,
   ActivityLogEntry,
   DEFAULT_REMINDER_TEMPLATE,
   FamilyMember,
@@ -7,13 +8,21 @@ import {
   FIXED_CURRENCY,
   ImportSummary,
   MonthlyPayment,
+  PasswordRecoveryRequest,
   PaymentAttachment,
   PaymentStatus,
   UserFund,
   UserProfile,
   UserRole,
 } from './types';
-import { computePaymentStatus, normalizePhoneInput } from './utils/format';
+import {
+  checkStrongPassword,
+  computePaymentStatus,
+  isValidBahrainPhone,
+  looksLikePhoneIdentifier,
+  normalizeBahrainPhone,
+  normalizePhoneInput,
+} from './utils/format';
 
 const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL || '').trim();
 const SUPABASE_ANON_KEY = (import.meta.env.VITE_SUPABASE_ANON_KEY || '').trim();
@@ -33,7 +42,8 @@ export const supabase: SupabaseClient | null = isSupabaseConfigured
 export const STORAGE_BUCKET = 'fund-attachments';
 
 const SYNTHETIC_EMAIL_DOMAIN = '@familyfund.local';
-const REMEMBERED_USERNAME_STORAGE_KEY = 'family_fund_last_username';
+const PHONE_AUTH_EMAIL_DOMAIN = '@users.familyfund.app';
+const REMEMBERED_IDENTIFIER_STORAGE_KEY = 'family_fund_last_username';
 
 function requireClient(): SupabaseClient {
   if (!supabase) {
@@ -48,6 +58,11 @@ export function normalizeUsernameInput(raw: string): string {
   return raw.trim().toLowerCase();
 }
 
+export function phoneToAuthEmail(normalizedPhone: string): string {
+  const digits = normalizedPhone.replace(/\D/g, '');
+  return `phone.${digits}${PHONE_AUTH_EMAIL_DOMAIN}`;
+}
+
 export function usernameToAuthEmail(usernameOrEmail: string): string {
   const cleaned = normalizeUsernameInput(usernameOrEmail);
   if (cleaned.includes('@')) return cleaned;
@@ -55,38 +70,39 @@ export function usernameToAuthEmail(usernameOrEmail: string): string {
 }
 
 export function extractDisplayUsername(user: User | null, profile?: UserProfile | null): string {
+  if (profile?.phone) return profile.phone;
   if (profile?.username) return profile.username;
   if (!user) return '';
+  const metaPhone =
+    typeof user.user_metadata?.phone === 'string' ? user.user_metadata.phone.trim() : '';
+  if (metaPhone) return metaPhone;
+  if (user.phone) return user.phone;
   const metaUsername =
     typeof user.user_metadata?.username === 'string' ? user.user_metadata.username.trim() : '';
   if (metaUsername) return metaUsername;
-  if (user.phone) return user.phone;
   const email = user.email || '';
   if (email.endsWith(SYNTHETIC_EMAIL_DOMAIN)) {
     return email.slice(0, -SYNTHETIC_EMAIL_DOMAIN.length);
+  }
+  if (email.endsWith(PHONE_AUTH_EMAIL_DOMAIN)) {
+    const digits = email.slice(0, -PHONE_AUTH_EMAIL_DOMAIN.length).replace(/\D/g, '');
+    if (digits) return `+${digits}`;
   }
   return email || 'user';
 }
 
 export function hasRealEmailAddress(user: User | null): boolean {
   const email = user?.email || '';
-  return Boolean(email && !email.endsWith(SYNTHETIC_EMAIL_DOMAIN));
+  return Boolean(
+    email && !email.endsWith(SYNTHETIC_EMAIL_DOMAIN) && !email.endsWith(PHONE_AUTH_EMAIL_DOMAIN)
+  );
 }
 
-export function isPhoneAuthenticatedUser(user: User | null): boolean {
-  if (!user) return false;
-  if (user.phone && !user.email) return true;
-  const providers = Array.isArray(user.app_metadata?.providers)
-    ? (user.app_metadata.providers as string[])
-    : [];
-  return providers.includes('phone') && !providers.includes('email');
-}
-
-export function saveRememberedUsername(username: string): void {
+export function saveRememberedUsername(identifier: string): void {
   try {
-    const cleaned = username.trim();
+    const cleaned = identifier.trim();
     if (cleaned) {
-      window.localStorage.setItem(REMEMBERED_USERNAME_STORAGE_KEY, cleaned);
+      window.localStorage.setItem(REMEMBERED_IDENTIFIER_STORAGE_KEY, cleaned);
     }
   } catch {
     // ignore storage restriction
@@ -95,7 +111,7 @@ export function saveRememberedUsername(username: string): void {
 
 export function getRememberedUsername(): string | null {
   try {
-    return window.localStorage.getItem(REMEMBERED_USERNAME_STORAGE_KEY);
+    return window.localStorage.getItem(REMEMBERED_IDENTIFIER_STORAGE_KEY);
   } catch {
     return null;
   }
@@ -103,35 +119,10 @@ export function getRememberedUsername(): string | null {
 
 export function clearRememberedUsername(): void {
   try {
-    window.localStorage.removeItem(REMEMBERED_USERNAME_STORAGE_KEY);
+    window.localStorage.removeItem(REMEMBERED_IDENTIFIER_STORAGE_KEY);
   } catch {
     // ignore storage restriction
   }
-}
-
-export function formatPhoneToE164(countryCode: string, localOrFullPhone: string): string {
-  const arabicDigits = '٠١٢٣٤٥٦٧٨٩';
-  const ascii = localOrFullPhone
-    .replace(/[٠-٩]/g, (d) => String(arabicDigits.indexOf(d)))
-    .trim();
-
-  if (ascii.startsWith('+')) {
-    return '+' + ascii.slice(1).replace(/\D/g, '');
-  }
-  if (ascii.startsWith('00')) {
-    return '+' + ascii.slice(2).replace(/\D/g, '');
-  }
-
-  let national = ascii.replace(/\D/g, '');
-  if (countryCode && national.startsWith('0') && national.length > 7) {
-    national = national.slice(1);
-  }
-  const code = countryCode.replace(/[^\d+]/g, '');
-  return `${code}${national}`;
-}
-
-export function isValidE164Phone(e164: string): boolean {
-  return /^\+[1-9]\d{6,14}$/.test(e164);
 }
 
 export interface AuthActionError {
@@ -143,30 +134,24 @@ export function mapAuthErrorToArabic(err: unknown): AuthActionError {
   const lower = raw.toLowerCase();
 
   if (lower.includes('invalid login credentials')) {
-    return { message: 'اسم المستخدم أو كلمة المرور غير صحيحة.' };
+    return { message: 'رقم الجوال أو كلمة المرور غير صحيحة.' };
   }
-  if (lower.includes('email not confirmed')) {
-    return { message: 'يرجى تأكيد بريدك الإلكتروني أولاً عبر الرابط المرسل إليك.' };
+  if (lower.includes('email not confirmed') || lower.includes('phone not confirmed')) {
+    return { message: 'هذا الحساب بانتظار التفعيل من قِبل مدير النظام.' };
   }
   if (lower.includes('user already registered') || lower.includes('already been registered')) {
-    return { message: 'اسم المستخدم أو البريد الإلكتروني مسجل مسبقاً. جرّب تسجيل الدخول.' };
+    return { message: 'رقم الجوال هذا مسجل مسبقاً. يرجى تسجيل الدخول.' };
   }
   if (lower.includes('password should be at least') || lower.includes('weak password')) {
     return {
-      message: `كلمة المرور قصيرة جداً. يجب أن تكون ${FIELD_LIMITS.PASSWORD_MIN} أحرف على الأقل.`,
+      message: `كلمة المرور ضعيفة. يجب أن تتكون من ${FIELD_LIMITS.PASSWORD_MIN} أحرف على الأقل وتتضمن حرفاً كبيراً وحرفاً صغيراً ورقماً.`,
     };
   }
   if (lower.includes('rate limit') || lower.includes('too many requests')) {
     return { message: 'تم إرسال عدة محاولات متكررة. يرجى الانتظار قليلاً ثم المحاولة.' };
   }
-  if (lower.includes('phone') && (lower.includes('disabled') || lower.includes('provider'))) {
-    return {
-      message:
-        'تسجيل الدخول برقم الهاتف غير مفعّل في إعدادات Supabase Auth لهذا المشروع بعد. يمكنك الدخول باسم المستخدم وكلمة المرور أو تفعيل مزود SMS.',
-    };
-  }
-  if (lower.includes('token has expired') || lower.includes('otp') || lower.includes('invalid token')) {
-    return { message: 'رمز التحقق غير صحيح أو انتهت صلاحيته.' };
+  if (lower.includes('totp') || lower.includes('invalid mfa') || lower.includes('invalid code')) {
+    return { message: 'رمز تطبيق المصادقة غير صحيح أو منتهي الصلاحية.' };
   }
   if (lower.includes('failed to fetch') || lower.includes('network')) {
     return { message: 'تعذّر الاتصال بخادم Supabase. تحقق من اتصال الإنترنت وإعدادات المشروع.' };
@@ -176,91 +161,282 @@ export function mapAuthErrorToArabic(err: unknown): AuthActionError {
 }
 
 // ============================================================================
-// Authentication Operations
+// Free Bahrain Phone (+973) + Password Authentication (Zero Paid SMS)
 // ============================================================================
 
-export async function signInWithUsernamePassword(
-  usernameOrEmail: string,
+export async function signInWithPhoneOrUsernamePassword(
+  rawIdentifier: string,
   password: string
 ): Promise<User> {
   const client = requireClient();
-  const email = usernameToAuthEmail(usernameOrEmail);
+  const trimmed = rawIdentifier.trim();
+  if (!trimmed) {
+    throw new Error('يرجى إدخال رقم الجوال البحريني أو اسم المستخدم.');
+  }
+
+  if (looksLikePhoneIdentifier(trimmed)) {
+    const normalizedPhone = normalizeBahrainPhone(trimmed);
+    if (!isValidBahrainPhone(normalizedPhone)) {
+      throw new Error('يرجى إدخال رقم جوال بحريني صحيح (8 أرقام، مثال: 33123456 أو +97333123456).');
+    }
+
+    // 1) Try native Supabase Auth phone + password first
+    const nativeRes = await client.auth.signInWithPassword({
+      phone: normalizedPhone,
+      password,
+    });
+    if (!nativeRes.error && nativeRes.data.user) {
+      saveRememberedUsername(normalizedPhone);
+      return nativeRes.data.user;
+    }
+
+    // 2) Try phone-as-username email alias backed by Supabase email/password auth
+    const aliasEmail = phoneToAuthEmail(normalizedPhone);
+    const aliasRes = await client.auth.signInWithPassword({
+      email: aliasEmail,
+      password,
+    });
+    if (!aliasRes.error && aliasRes.data.user) {
+      saveRememberedUsername(normalizedPhone);
+      return aliasRes.data.user;
+    }
+
+    throw aliasRes.error || nativeRes.error || new Error('رقم الجوال أو كلمة المرور غير صحيحة.');
+  }
+
+  // Legacy username or email account support (backward compatible for existing users)
+  const email = usernameToAuthEmail(trimmed);
   const { data, error } = await client.auth.signInWithPassword({ email, password });
   if (error || !data.user) {
-    throw error || new Error('تعذّر تسجيل الدخول.');
+    throw error || new Error('اسم المستخدم أو كلمة المرور غير صحيحة.');
   }
-  saveRememberedUsername(normalizeUsernameInput(usernameOrEmail));
+  saveRememberedUsername(normalizeUsernameInput(trimmed));
   return data.user;
 }
 
-export async function registerWithUsernamePassword(
-  usernameOrEmail: string,
-  password: string,
-  fullName?: string
-): Promise<{ user: User | null; needsEmailConfirmation: boolean }> {
-  const client = requireClient();
-  const normalized = normalizeUsernameInput(usernameOrEmail);
-  const email = usernameToAuthEmail(normalized);
-  const username = normalized.endsWith(SYNTHETIC_EMAIL_DOMAIN)
-    ? normalized.slice(0, -SYNTHETIC_EMAIL_DOMAIN.length)
-    : normalized;
+export interface PhoneRegistrationResult {
+  phone: string;
+  accountStatus: AccountStatus;
+  authChannel: 'native_phone' | 'phone_alias';
+  signedIn: boolean;
+  message: string;
+}
 
-  const { data, error } = await client.auth.signUp({
-    email,
-    password,
+function isSmsOrPhoneProviderUnavailableError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
+  return (
+    msg.includes('sms') ||
+    msg.includes('phone') ||
+    msg.includes('provider') ||
+    msg.includes('disabled') ||
+    msg.includes('twilio') ||
+    msg.includes('unsupported')
+  );
+}
+
+/**
+ * Registers a user with Full Name + normalized Bahrain mobile (+973) + Strong Password.
+ * Attempts native Supabase Auth phone+password signUp() when supported without SMS provider;
+ * automatically falls back to secure server-side phone-as-username enrollment (/api/auth/register)
+ * when hosted Supabase requires paid SMS provider credentials.
+ * All self-registered accounts start with account_status = 'pending' until approved by an admin.
+ */
+export async function registerWithPhonePassword(params: {
+  fullName: string;
+  phone: string;
+  password: string;
+  confirmPassword: string;
+}): Promise<PhoneRegistrationResult> {
+  const client = requireClient();
+  const fullName = params.fullName.trim();
+  const normalizedPhone = normalizeBahrainPhone(params.phone);
+
+  if (fullName.length < FIELD_LIMITS.FULL_NAME_MIN) {
+    throw new Error('يرجى إدخال الاسم الكامل (حرفين على الأقل).');
+  }
+  if (!isValidBahrainPhone(normalizedPhone)) {
+    throw new Error('يرجى إدخال رقم جوال بحريني صحيح (8 أرقام، مثال: 33123456 أو +97333123456).');
+  }
+  const strength = checkStrongPassword(params.password);
+  if (!strength.isValid) {
+    throw new Error(strength.errorMessage || 'كلمة المرور غير قوية بما يكفي.');
+  }
+  if (params.password !== params.confirmPassword) {
+    throw new Error('كلمتا المرور غير متطابقتين.');
+  }
+
+  // Step 1: Attempt native Supabase Auth signUp({ phone, password }) if project supports it without SMS
+  const nativeAttempt = await client.auth.signUp({
+    phone: normalizedPhone,
+    password: params.password,
     options: {
-      emailRedirectTo: window.location.origin,
       data: {
-        username,
-        full_name: (fullName || username).trim(),
+        full_name: fullName,
+        phone: normalizedPhone,
+        username: normalizedPhone,
       },
     },
   });
 
-  if (error) throw error;
-  saveRememberedUsername(username);
-  return {
-    user: data.user,
-    needsEmailConfirmation: Boolean(data.user && !data.session),
-  };
-}
-
-export async function sendPhoneOtp(e164Phone: string): Promise<void> {
-  const client = requireClient();
-  const { error } = await client.auth.signInWithOtp({
-    phone: e164Phone,
-    options: { shouldCreateUser: true },
-  });
-  if (error) throw error;
-}
-
-export async function verifyPhoneOtp(e164Phone: string, token: string): Promise<User> {
-  const client = requireClient();
-  const { data, error } = await client.auth.verifyOtp({
-    phone: e164Phone,
-    token,
-    type: 'sms',
-  });
-  if (error || !data.user) {
-    throw error || new Error('تعذّر التحقق من رمز الهاتف.');
+  if (!nativeAttempt.error && nativeAttempt.data.user && nativeAttempt.data.session) {
+    saveRememberedUsername(normalizedPhone);
+    return {
+      phone: normalizedPhone,
+      accountStatus: 'pending',
+      authChannel: 'native_phone',
+      signedIn: true,
+      message:
+        'تم إنشاء حسابك بنجاح. حسابك الآن بانتظار موافقة مدير النظام قبل السماح بالوصول إلى سجلات الصندوق.',
+    };
   }
-  saveRememberedUsername(e164Phone);
-  return data.user;
+
+  // If native phone signup failed specifically because phone is already registered, do not fall back
+  const nativeMsg = (nativeAttempt.error?.message || '').toLowerCase();
+  if (nativeMsg.includes('already registered') || nativeMsg.includes('already exists')) {
+    throw new Error('رقم الجوال هذا مسجل بالفعل. يرجى تسجيل الدخول.');
+  }
+
+  // Step 2: Hosted Supabase requires SMS provider or phone confirmation -> use secure phone-as-username server enrollment
+  if (
+    !nativeAttempt.error ||
+    isSmsOrPhoneProviderUnavailableError(nativeAttempt.error) ||
+    !nativeAttempt.data.session
+  ) {
+    const response = await fetch('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fullName,
+        phone: normalizedPhone,
+        password: params.password,
+        confirmPassword: params.confirmPassword,
+      }),
+    });
+
+    const json = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!response.ok) {
+      const errMsg =
+        typeof json.error === 'string'
+          ? json.error
+          : 'تعذّر إتمام التسجيل. يرجى التحقق من البيانات والمحاولة لاحقاً.';
+      throw new Error(errMsg);
+    }
+
+    saveRememberedUsername(normalizedPhone);
+
+    // Sign in so the user sees their live Arabic pending-approval status screen immediately
+    let signedIn = false;
+    const loginAfter = await client.auth.signInWithPassword({
+      email: phoneToAuthEmail(normalizedPhone),
+      password: params.password,
+    });
+    if (!loginAfter.error && loginAfter.data.session) {
+      signedIn = true;
+    }
+
+    return {
+      phone: normalizedPhone,
+      accountStatus: 'pending',
+      authChannel: 'phone_alias',
+      signedIn,
+      message:
+        typeof json.message === 'string'
+          ? json.message
+          : 'تم تسجيل طلبك بنجاح وبانتظار موافقة مدير النظام.',
+    };
+  }
+
+  throw nativeAttempt.error;
 }
 
-export async function requestPasswordResetByEmail(email: string): Promise<void> {
-  const client = requireClient();
-  const cleaned = normalizeUsernameInput(email);
-  const { error } = await client.auth.resetPasswordForEmail(cleaned, {
-    redirectTo: window.location.origin,
+export async function submitPasswordRecoveryRequest(params: {
+  fullName: string;
+  phone: string;
+  identityNote?: string;
+}): Promise<{ verificationCode: string; phone: string; message: string }> {
+  const fullName = params.fullName.trim();
+  const normalizedPhone = normalizeBahrainPhone(params.phone);
+
+  if (fullName.length < FIELD_LIMITS.FULL_NAME_MIN) {
+    throw new Error('يرجى إدخال الاسم الكامل.');
+  }
+  if (!isValidBahrainPhone(normalizedPhone)) {
+    throw new Error('يرجى إدخال رقم جوال بحريني صحيح (+973XXXXXXXX).');
+  }
+
+  const response = await fetch('/api/auth/recovery-request', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      fullName,
+      phone: normalizedPhone,
+      identityNote: (params.identityNote || '').trim(),
+    }),
   });
-  if (error) throw error;
+
+  const json = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!response.ok) {
+    throw new Error(
+      typeof json.error === 'string' ? json.error : 'تعذّر إرسال طلب استعادة كلمة المرور.'
+    );
+  }
+
+  return {
+    verificationCode: String(json.verificationCode || ''),
+    phone: String(json.phone || normalizedPhone),
+    message: String(
+      json.message || 'تم إرسال الطلب لمدير النظام للتحقق من الهوية وإعادة تعيين كلمة المرور.'
+    ),
+  };
 }
 
 export async function changeOwnPassword(newPassword: string): Promise<void> {
   const client = requireClient();
+  const strength = checkStrongPassword(newPassword);
+  if (!strength.isValid) {
+    throw new Error(strength.errorMessage || 'كلمة المرور الجديدة لا تستوفي شروط القوة.');
+  }
   const { error } = await client.auth.updateUser({ password: newPassword });
   if (error) throw error;
+  await client.rpc('clear_must_change_password');
+}
+
+export async function changeOwnPasswordVerified(params: {
+  currentPassword: string;
+  newPassword: string;
+  user: User | null;
+  profile: UserProfile | null;
+}): Promise<void> {
+  const client = requireClient();
+  if (!params.currentPassword) {
+    throw new Error('يرجى إدخال كلمة المرور الحالية للتأكيد.');
+  }
+  const strength = checkStrongPassword(params.newPassword);
+  if (!strength.isValid) {
+    throw new Error(strength.errorMessage || 'كلمة المرور الجديدة لا تستوفي شروط القوة.');
+  }
+  if (params.currentPassword === params.newPassword) {
+    throw new Error('كلمة المرور الجديدة يجب أن تختلف عن كلمة المرور الحالية.');
+  }
+
+  // Re-verify current password before allowing change
+  const identifier =
+    params.profile?.phone ||
+    params.user?.phone ||
+    params.user?.email ||
+    params.profile?.username ||
+    '';
+  if (identifier) {
+    try {
+      await signInWithPhoneOrUsernamePassword(identifier, params.currentPassword);
+    } catch {
+      throw new Error('كلمة المرور الحالية غير صحيحة.');
+    }
+  }
+
+  const { error } = await client.auth.updateUser({ password: params.newPassword });
+  if (error) throw error;
+  await client.rpc('clear_must_change_password');
 }
 
 export async function signOutUser(): Promise<void> {
@@ -269,13 +445,125 @@ export async function signOutUser(): Promise<void> {
 }
 
 // ============================================================================
+// Free Authenticator App TOTP Multi-Factor Authentication (Zero SMS Cost)
+// ============================================================================
+
+export interface TotpFactorSummary {
+  id: string;
+  friendlyName: string;
+  status: string;
+  createdAt?: string;
+}
+
+export interface TotpEnrollmentResult {
+  factorId: string;
+  qrCode: string;
+  secret: string;
+  uri: string;
+}
+
+export async function getMfaAssuranceLevel(): Promise<{
+  currentLevel: 'aal1' | 'aal2' | null;
+  nextLevel: 'aal1' | 'aal2' | null;
+}> {
+  const client = requireClient();
+  const { data, error } = await client.auth.mfa.getAuthenticatorAssuranceLevel();
+  if (error || !data) {
+    return { currentLevel: null, nextLevel: null };
+  }
+  return {
+    currentLevel: (data.currentLevel as 'aal1' | 'aal2' | null) ?? null,
+    nextLevel: (data.nextLevel as 'aal1' | 'aal2' | null) ?? null,
+  };
+}
+
+export async function listTotpFactors(): Promise<TotpFactorSummary[]> {
+  const client = requireClient();
+  const { data, error } = await client.auth.mfa.listFactors();
+  if (error || !data) return [];
+  const allTotp = data.totp ?? [];
+  return allTotp.map((f) => ({
+    id: f.id,
+    friendlyName: f.friendly_name || 'تطبيق المصادقة',
+    status: f.status,
+    createdAt: f.created_at,
+  }));
+}
+
+export async function enrollTotpFactor(friendlyName = 'صندوق العائلة'): Promise<TotpEnrollmentResult> {
+  const client = requireClient();
+
+  // Remove any stale unverified TOTP factors so enrollment succeeds cleanly
+  const { data: existing } = await client.auth.mfa.listFactors();
+  const staleUnverified = (existing?.all ?? []).filter(
+    (f) => f.factor_type === 'totp' && f.status !== 'verified'
+  );
+  for (const factor of staleUnverified) {
+    await client.auth.mfa.unenroll({ factorId: factor.id });
+  }
+
+  const { data, error } = await client.auth.mfa.enroll({
+    factorType: 'totp',
+    friendlyName,
+    issuer: 'صندوق العائلة',
+  });
+
+  if (error || !data?.totp) {
+    throw new Error(error?.message || 'تعذّر بدء تفعيل تطبيق المصادقة.');
+  }
+
+  const rawQr = String(data.totp.qr_code || '');
+  const safeQr = rawQr.startsWith('data:image/svg+xml;') ? rawQr : '';
+
+  return {
+    factorId: data.id,
+    qrCode: safeQr,
+    secret: String(data.totp.secret || ''),
+    uri: String(data.totp.uri || ''),
+  };
+}
+
+export async function verifyTotpCode(factorId: string, rawCode: string): Promise<void> {
+  const client = requireClient();
+  const cleanCode = normalizePhoneInput(rawCode).replace(/\D/g, '');
+  if (cleanCode.length !== 6) {
+    throw new Error('يرجى إدخال الرمز المكوّن من 6 أرقام من تطبيق المصادقة.');
+  }
+  const { error } = await client.auth.mfa.challengeAndVerify({
+    factorId,
+    code: cleanCode,
+  });
+  if (error) {
+    throw new Error('رمز تطبيق المصادقة غير صحيح أو منتهي الصلاحية.');
+  }
+}
+
+export async function unenrollTotpFactor(factorId: string): Promise<void> {
+  const client = requireClient();
+  const { error } = await client.auth.mfa.unenroll({ factorId });
+  if (error) {
+    throw new Error(error.message || 'تعذّر إيقاف المصادقة الثنائية.');
+  }
+}
+
+// ============================================================================
 // Profile & Fund Data Mapping
 // ============================================================================
+
+function mapAccountStatus(raw: unknown, isActiveFallback: boolean): AccountStatus {
+  const val = String(raw || '');
+  if (val === 'pending' || val === 'approved' || val === 'rejected' || val === 'suspended') {
+    return val;
+  }
+  return isActiveFallback ? 'approved' : 'suspended';
+}
 
 function mapProfileRow(row: Record<string, unknown>): UserProfile {
   const rawRole = String(row.role || 'user');
   const role: UserRole =
     rawRole === 'admin' || rawRole === 'supervisor' ? rawRole : 'user';
+  const isActive = row.is_active === true;
+  const accountStatus = mapAccountStatus(row.account_status, isActive);
   return {
     id: String(row.id),
     username: String(row.username || ''),
@@ -283,9 +571,55 @@ function mapProfileRow(row: Record<string, unknown>): UserProfile {
     fullName: String(row.full_name || ''),
     phone: String(row.phone || ''),
     role,
-    isActive: row.is_active !== false,
+    accountStatus,
+    isActive: isActive && accountStatus === 'approved',
+    approvedBy: row.approved_by ? String(row.approved_by) : null,
+    approvedAt: row.approved_at ? String(row.approved_at) : null,
+    statusReason: row.status_reason ? String(row.status_reason) : '',
+    mustChangePassword: row.must_change_password === true,
     createdAt: row.created_at ? String(row.created_at) : undefined,
     updatedAt: row.updated_at ? String(row.updated_at) : undefined,
+  };
+}
+
+function mapRecoveryRequestRow(row: Record<string, unknown>): PasswordRecoveryRequest {
+  const rawStatus = String(row.status || 'pending');
+  const status: PasswordRecoveryRequest['status'] =
+    rawStatus === 'completed' || rawStatus === 'rejected' || rawStatus === 'expired'
+      ? rawStatus
+      : 'pending';
+
+  const matchedRaw =
+    row.matched_user && typeof row.matched_user === 'object'
+      ? (row.matched_user as Record<string, unknown>)
+      : null;
+
+  return {
+    id: String(row.id),
+    userId: row.user_id ? String(row.user_id) : null,
+    submittedFullName: String(row.submitted_full_name || ''),
+    submittedPhone: String(row.submitted_phone || ''),
+    verificationCode: String(row.verification_code || ''),
+    identityNote: String(row.identity_note || ''),
+    status,
+    resolvedBy: row.resolved_by ? String(row.resolved_by) : null,
+    resolvedAt: row.resolved_at ? String(row.resolved_at) : null,
+    resolutionNote: row.resolution_note ? String(row.resolution_note) : '',
+    expiresAt: String(row.expires_at || ''),
+    createdAt: String(row.created_at || ''),
+    matchedUser: matchedRaw
+      ? {
+          id: String(matchedRaw.id),
+          fullName: String(matchedRaw.full_name || ''),
+          phone: String(matchedRaw.phone || ''),
+          username: String(matchedRaw.username || ''),
+          role:
+            matchedRaw.role === 'admin' || matchedRaw.role === 'supervisor'
+              ? matchedRaw.role
+              : 'user',
+          accountStatus: mapAccountStatus(matchedRaw.account_status, true),
+        }
+      : null,
   };
 }
 
@@ -398,7 +732,9 @@ export async function fetchUserProfile(userId: string): Promise<UserProfile> {
   const client = requireClient();
   const { data, error } = await client
     .from('profiles')
-    .select('id, username, email, full_name, phone, role, is_active, created_at, updated_at')
+    .select(
+      'id, username, email, full_name, phone, role, account_status, is_active, approved_by, approved_at, status_reason, must_change_password, created_at, updated_at'
+    )
     .eq('id', userId)
     .maybeSingle();
 
@@ -407,7 +743,7 @@ export async function fetchUserProfile(userId: string): Promise<UserProfile> {
   }
   if (!data) {
     throw new Error(
-      'لم يتم العثور على ملف صلاحيات المستخدم في جدول profiles. تأكد من تنفيذ ملف supabase_setup.sql في Supabase SQL Editor.'
+      'لم يتم العثور على ملف صلاحيات المستخدم في جدول profiles. تأكد من تنفيذ ملف supabase_setup.sql أو supabase_phone_auth_migration.sql في Supabase SQL Editor.'
     );
   }
   return mapProfileRow(data as Record<string, unknown>);
@@ -523,7 +859,10 @@ export async function createMember(
       name: data.name.trim().slice(0, FIELD_LIMITS.MEMBER_NAME_MAX),
       phone: normalizePhoneInput(data.phone),
       relation: data.relation.trim().slice(0, FIELD_LIMITS.RELATION_MAX),
-      monthly_amount: Math.max(0, Math.min(FIELD_LIMITS.AMOUNT_MAX, Number(data.monthlyAmount) || 0)),
+      monthly_amount: Math.max(
+        0,
+        Math.min(FIELD_LIMITS.AMOUNT_MAX, Number(data.monthlyAmount) || 0)
+      ),
       start_month: data.startMonth,
       is_active: data.isActive,
       created_by: userId,
@@ -557,7 +896,10 @@ export async function updateMember(
       name: data.name.trim().slice(0, FIELD_LIMITS.MEMBER_NAME_MAX),
       phone: normalizePhoneInput(data.phone),
       relation: data.relation.trim().slice(0, FIELD_LIMITS.RELATION_MAX),
-      monthly_amount: Math.max(0, Math.min(FIELD_LIMITS.AMOUNT_MAX, Number(data.monthlyAmount) || 0)),
+      monthly_amount: Math.max(
+        0,
+        Math.min(FIELD_LIMITS.AMOUNT_MAX, Number(data.monthlyAmount) || 0)
+      ),
       start_month: data.startMonth,
       is_active: data.isActive,
       updated_by: userId,
@@ -574,7 +916,6 @@ export async function updateMember(
 
 export async function deleteMemberAndPayments(memberId: string): Promise<void> {
   const client = requireClient();
-  // Clean up any private Storage objects belonging to this member first
   const { data: attachments } = await client
     .from('payment_attachments')
     .select('storage_path')
@@ -617,7 +958,10 @@ export async function saveMonthlyPayment(
           0,
           Math.min(FIELD_LIMITS.AMOUNT_MAX, Number(params.expectedAmount) || 0)
         ),
-        paid_amount: Math.max(0, Math.min(FIELD_LIMITS.AMOUNT_MAX, Number(params.paidAmount) || 0)),
+        paid_amount: Math.max(
+          0,
+          Math.min(FIELD_LIMITS.AMOUNT_MAX, Number(params.paidAmount) || 0)
+        ),
         status,
         paid_date: status === 'unpaid' ? '' : params.paidDate,
         note: params.note.trim().slice(0, FIELD_LIMITS.NOTE_MAX),
@@ -781,6 +1125,11 @@ export function subscribeFundRealtime(onChanged: () => void): () => void {
     .on('postgres_changes', { event: '*', schema: 'public', table: 'payment_attachments' }, onChanged)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'activity_logs' }, onChanged)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, onChanged)
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'password_recovery_requests' },
+      onChanged
+    )
     .subscribe();
 
   return () => {
@@ -828,10 +1177,10 @@ export async function adminListUsers(): Promise<UserProfile[]> {
 }
 
 export async function adminCreateUser(payload: {
-  username: string;
+  phone: string;
+  username?: string;
   password: string;
   fullName: string;
-  phone: string;
   role: UserRole;
 }): Promise<UserProfile> {
   const res = await callAuthenticatedApi<{ user: Record<string, unknown> }>('/api/admin/users', {
@@ -844,9 +1193,10 @@ export async function adminCreateUser(payload: {
 export async function adminUpdateUser(payload: {
   userId: string;
   role: UserRole;
-  isActive: boolean;
+  accountStatus: AccountStatus;
   fullName: string;
   phone: string;
+  statusReason?: string;
   newPassword?: string;
 }): Promise<UserProfile> {
   const res = await callAuthenticatedApi<{ user: Record<string, unknown> }>('/api/admin/users', {
@@ -861,6 +1211,29 @@ export async function adminDeleteUser(userId: string): Promise<void> {
     method: 'DELETE',
     body: { userId },
   });
+}
+
+export async function adminListRecoveryRequests(): Promise<PasswordRecoveryRequest[]> {
+  const res = await callAuthenticatedApi<{ requests: Record<string, unknown>[] }>(
+    '/api/admin/recovery-requests',
+    { method: 'GET' }
+  );
+  return (res.requests ?? []).map(mapRecoveryRequestRow);
+}
+
+export async function adminResolveRecoveryRequest(payload: {
+  requestId: string;
+  action: 'approve' | 'reject';
+  resolutionNote?: string;
+  temporaryPassword?: string;
+}): Promise<{ status: string; temporaryPassword?: string; phone?: string }> {
+  return callAuthenticatedApi<{ status: string; temporaryPassword?: string; phone?: string }>(
+    '/api/admin/recovery-requests',
+    {
+      method: 'POST',
+      body: payload,
+    }
+  );
 }
 
 export async function adminExportBackup(): Promise<Record<string, unknown>> {
@@ -904,7 +1277,7 @@ export function scanLegacyLocalStorageData(): {
   try {
     for (let i = 0; i < window.localStorage.length; i++) {
       const key = window.localStorage.key(i);
-      if (!key || key === REMEMBERED_USERNAME_STORAGE_KEY || key.startsWith('sb-')) continue;
+      if (!key || key === REMEMBERED_IDENTIFIER_STORAGE_KEY || key.startsWith('sb-')) continue;
 
       const raw = window.localStorage.getItem(key);
       if (!raw || (raw[0] !== '{' && raw[0] !== '[')) continue;
@@ -915,7 +1288,11 @@ export function scanLegacyLocalStorageData(): {
           const obj = parsed as Record<string, unknown>;
           if (Array.isArray(obj.members)) {
             obj.members.forEach((m) => {
-              if (m && typeof m === 'object' && typeof (m as Record<string, unknown>).name === 'string') {
+              if (
+                m &&
+                typeof m === 'object' &&
+                typeof (m as Record<string, unknown>).name === 'string'
+              ) {
                 members.push(m as Record<string, unknown>);
               }
             });
@@ -934,10 +1311,16 @@ export function scanLegacyLocalStorageData(): {
           parsed.forEach((item) => {
             if (!item || typeof item !== 'object') return;
             const rec = item as Record<string, unknown>;
-            if (typeof rec.name === 'string' && ('monthlyAmount' in rec || 'monthly_amount' in rec)) {
+            if (
+              typeof rec.name === 'string' &&
+              ('monthlyAmount' in rec || 'monthly_amount' in rec)
+            ) {
               members.push(rec);
               foundInArray = true;
-            } else if (('monthKey' in rec || 'month_key' in rec) && ('memberId' in rec || 'member_id' in rec)) {
+            } else if (
+              ('monthKey' in rec || 'month_key' in rec) &&
+              ('memberId' in rec || 'member_id' in rec)
+            ) {
               payments.push(rec);
               foundInArray = true;
             }

@@ -94,8 +94,94 @@ export function sanitizePhoneForWhatsApp(phone: string): string {
  */
 export function normalizePhoneInput(raw: string): string {
   const arabicDigits = '٠١٢٣٤٥٦٧٨٩';
-  const normalized = raw.replace(/[٠-٩]/g, (d) => String(arabicDigits.indexOf(d)));
+  const persianDigits = '۰۱۲۳۴۵۶۷۸۹';
+  const normalized = raw
+    .replace(/[٠-٩]/g, (d) => String(arabicDigits.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String(persianDigits.indexOf(d)));
   return normalized.replace(/[^0-9+\-\s()]/g, '').slice(0, 24).trim();
+}
+
+/**
+ * Normalizes Bahrain mobile inputs (e.g. "33123456", "033123456", "97333123456",
+ * "00973 3312-3456", "+973 3312 3456") into international E.164 "+973XXXXXXXX".
+ */
+export function normalizeBahrainPhone(raw: string): string {
+  const ascii = normalizePhoneInput(raw);
+  const compact = ascii.replace(/[\s\-()]/g, '');
+  if (!compact) return '';
+
+  let digits = compact;
+  if (digits.startsWith('+')) {
+    digits = digits.slice(1);
+  } else if (digits.startsWith('00')) {
+    digits = digits.slice(2);
+  }
+  digits = digits.replace(/\D/g, '');
+
+  if (digits.startsWith('973') && digits.length === 11) {
+    return `+${digits}`;
+  }
+  if (digits.startsWith('0') && digits.length === 9) {
+    return `+973${digits.slice(1)}`;
+  }
+  if (digits.length === 8) {
+    return `+973${digits}`;
+  }
+  if (compact.startsWith('+') || compact.startsWith('00')) {
+    return digits ? `+${digits}` : '';
+  }
+  return digits ? `+973${digits}` : '';
+}
+
+export function isValidBahrainPhone(normalized: string): boolean {
+  return /^\+973[1-9][0-9]{7}$/.test(normalized);
+}
+
+/**
+ * Detects whether a login identifier is a phone number rather than a legacy username/email.
+ */
+export function looksLikePhoneIdentifier(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes('@')) return false;
+  const ascii = normalizePhoneInput(trimmed);
+  if (/[a-zA-Z]/.test(trimmed)) return false;
+  const digits = ascii.replace(/\D/g, '');
+  return digits.length >= 8 && digits.length <= 15;
+}
+
+export interface PasswordStrengthReport {
+  isValid: boolean;
+  hasMinLength: boolean;
+  hasUpper: boolean;
+  hasLower: boolean;
+  hasDigit: boolean;
+  errorMessage: string | null;
+}
+
+export function checkStrongPassword(password: string): PasswordStrengthReport {
+  const hasMinLength = password.length >= 8 && password.length <= 128;
+  const hasUpper = /[A-Z]/.test(password);
+  const hasLower = /[a-z]/.test(password);
+  const hasDigit = /[0-9]/.test(password);
+
+  let errorMessage: string | null = null;
+  if (password.length < 8) {
+    errorMessage = 'كلمة المرور يجب أن تتكون من 8 أحرف على الأقل.';
+  } else if (password.length > 128) {
+    errorMessage = 'كلمة المرور طويلة جداً (الحد الأقصى 128 حرفاً).';
+  } else if (!hasUpper || !hasLower || !hasDigit) {
+    errorMessage =
+      'كلمة المرور يجب أن تحتوي على حرف إنجليزي كبير (A-Z)، وحرف صغير (a-z)، ورقم واحد على الأقل.';
+  }
+
+  return {
+    isValid: errorMessage === null,
+    hasMinLength,
+    hasUpper,
+    hasLower,
+    hasDigit,
+    errorMessage,
+  };
 }
 
 export function computePaymentStatus(paidAmount: number, expectedAmount: number): PaymentStatus {

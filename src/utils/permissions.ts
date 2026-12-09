@@ -1,4 +1,4 @@
-import { UserRole } from '../types';
+import { AccountStatus, UserRole } from '../types';
 
 export interface RolePermissions {
   canViewAll: boolean;
@@ -25,6 +25,20 @@ export const ROLE_DESCRIPTIONS: Record<UserRole, string> = {
   admin: 'صلاحيات كاملة: إدارة الأفراد والدفعات، الإعدادات، المرفقات، المستخدمين، والنسخ الاحتياطي.',
   supervisor: 'إدارة التحصيل الشهري، إضافة وتعديل الأفراد، رفع المرفقات، والترحيل والتصدير.',
   user: 'عرض السجلات والتقارير والكشوفات والمرفقات وسجل النشاط بدون صلاحية التعديل أو الحذف.',
+};
+
+export const ACCOUNT_STATUS_LABELS: Record<AccountStatus, string> = {
+  pending: 'بانتظار الموافقة',
+  approved: 'معتمد ونشط',
+  rejected: 'مرفوض',
+  suspended: 'معلّق',
+};
+
+export const ACCOUNT_STATUS_DESCRIPTIONS: Record<AccountStatus, string> = {
+  pending: 'تم استلام طلب تسجيلك بنجاح، وبانتظار مراجعة واعتماد مدير النظام قبل السماح بالوصول إلى سجلات الصندوق.',
+  approved: 'حسابك معتمد ويمكنك استخدام النظام وفق الصلاحيات الممنوحة لك.',
+  rejected: 'لم تتم الموافقة على طلب تسجيل هذا الحساب من قِبل مدير النظام.',
+  suspended: 'تم تعليق هذا الحساب مؤقتاً من قِبل مدير النظام.',
 };
 
 export function getRolePermissions(role: UserRole | null | undefined): RolePermissions {

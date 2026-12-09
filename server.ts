@@ -7,10 +7,15 @@ import {
   getSupabaseServerConfig,
   handleBackupExport,
   handleBackupRestore,
+  handleBootstrapAdmin,
   handleCreateUser,
   handleDeleteUser,
+  handleListRecoveryRequests,
   handleListUsers,
   handleMigrateLocalData,
+  handlePasswordRecoveryRequest,
+  handlePhoneRegister,
+  handleResolveRecoveryRequest,
   handleUpdateUser,
 } from './lib/supabaseAdmin.ts';
 
@@ -30,6 +35,27 @@ async function startServer() {
       ok: true,
       supabaseServerReady: Boolean(url && serviceRoleKey),
     });
+  });
+
+  app.post('/api/auth/register', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const result = await handlePhoneRegister(body);
+    res.status(result.status).json(result.body);
+  });
+
+  app.post('/api/auth/recovery-request', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const result = await handlePasswordRecoveryRequest(body);
+    res.status(result.status).json(result.body);
+  });
+
+  app.post('/api/auth/bootstrap-admin', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const result = await handleBootstrapAdmin(body);
+    res.status(result.status).json(result.body);
   });
 
   app.get('/api/admin/users', async (req, res) => {
@@ -56,6 +82,19 @@ async function startServer() {
     res.setHeader('Cache-Control', 'no-store');
     const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
     const result = await handleDeleteUser(req.headers.authorization, body);
+    res.status(result.status).json(result.body);
+  });
+
+  app.get('/api/admin/recovery-requests', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const result = await handleListRecoveryRequests(req.headers.authorization);
+    res.status(result.status).json(result.body);
+  });
+
+  app.post('/api/admin/recovery-requests', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const result = await handleResolveRecoveryRequest(req.headers.authorization, body);
     res.status(result.status).json(result.body);
   });
 

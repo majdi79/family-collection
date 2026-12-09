@@ -3,6 +3,9 @@
 -- File Location: /supabase_setup.sql (project root alongside package.json)
 -- Execute in: Supabase Dashboard -> SQL Editor -> New Query -> Run
 -- Safe & idempotent: can be re-run without destroying existing data.
+-- Supports free Bahrain (+973) phone + password authentication, admin approval
+-- statuses (pending/approved/rejected/suspended), admin-managed password
+-- recovery, free TOTP MFA, strict RLS, and zero automatic first-user admin.
 -- ============================================================================
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
@@ -11,7 +14,7 @@ CREATE EXTENSION IF NOT EXISTS pgcrypto;
 -- 1. TABLES, PRIMARY KEYS, FOREIGN KEYS & CHECK CONSTRAINTS
 -- ============================================================================
 
--- 1.1 User Profiles & RBAC Roles (1:1 linked to auth.users)
+-- 1.1 User Profiles, Approval Workflow & RBAC Roles (1:1 linked to auth.users)
 CREATE TABLE IF NOT EXISTS public.profiles (
   id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
   username TEXT NOT NULL UNIQUE,
@@ -19,10 +22,40 @@ CREATE TABLE IF NOT EXISTS public.profiles (
   full_name TEXT NOT NULL DEFAULT '',
   phone TEXT NOT NULL DEFAULT '',
   role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('admin', 'supervisor', 'user')),
-  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  account_status TEXT NOT NULL DEFAULT 'pending'
+    CHECK (account_status IN ('pending', 'approved', 'rejected', 'suspended')),
+  is_active BOOLEAN NOT NULL DEFAULT FALSE,
+  approved_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+  approved_at TIMESTAMPTZ,
+  status_reason TEXT NOT NULL DEFAULT '' CHECK (char_length(status_reason) <= 240),
+  must_change_password BOOLEAN NOT NULL DEFAULT FALSE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- Ensure columns exist when re-running on an existing database
+ALTER TABLE public.profiles
+  ADD COLUMN IF NOT EXISTS account_status TEXT NOT NULL DEFAULT 'pending';
+ALTER TABLE public.profiles
+  ADD COLUMN IF NOT EXISTS approved_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL;
+ALTER TABLE public.profiles
+  ADD COLUMN IF NOT EXISTS approved_at TIMESTAMPTZ;
+ALTER TABLE public.profiles
+  ADD COLUMN IF NOT EXISTS status_reason TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.profiles
+  ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'profiles_account_status_check'
+  ) THEN
+    ALTER TABLE public.profiles
+      ADD CONSTRAINT profiles_account_status_check
+      CHECK (account_status IN ('pending', 'approved', 'rejected', 'suspended'));
+  END IF;
+END;
+$$;
 
 -- 1.2 Shared Fund Settings (singleton row id = 'main', currency fixed to 'د.ب')
 CREATE TABLE IF NOT EXISTS public.fund_settings (
@@ -113,12 +146,33 @@ CREATE TABLE IF NOT EXISTS public.activity_logs (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- 1.7 Administrator-Managed Password Recovery Requests (zero SMS cost, no plaintext passwords)
+CREATE TABLE IF NOT EXISTS public.password_recovery_requests (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID REFERENCES public.profiles(id) ON DELETE CASCADE,
+  submitted_full_name TEXT NOT NULL CHECK (char_length(trim(submitted_full_name)) BETWEEN 1 AND 80),
+  submitted_phone TEXT NOT NULL CHECK (submitted_phone ~ '^\+973[1-9][0-9]{7}$'),
+  verification_code TEXT NOT NULL CHECK (char_length(verification_code) BETWEEN 4 AND 16),
+  identity_note TEXT NOT NULL DEFAULT '' CHECK (char_length(identity_note) <= 240),
+  status TEXT NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending', 'completed', 'rejected', 'expired')),
+  resolved_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+  resolved_at TIMESTAMPTZ,
+  resolution_note TEXT NOT NULL DEFAULT '' CHECK (char_length(resolution_note) <= 240),
+  expires_at TIMESTAMPTZ NOT NULL DEFAULT (NOW() + INTERVAL '24 hours'),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 -- ============================================================================
 -- 2. INDEXES
 -- ============================================================================
 
 CREATE INDEX IF NOT EXISTS idx_profiles_role ON public.profiles(role);
 CREATE INDEX IF NOT EXISTS idx_profiles_active ON public.profiles(is_active);
+CREATE INDEX IF NOT EXISTS idx_profiles_account_status ON public.profiles(account_status);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_profiles_phone_unique
+  ON public.profiles(phone)
+  WHERE phone <> '';
 CREATE INDEX IF NOT EXISTS idx_family_members_active_name ON public.family_members(is_active, name);
 CREATE INDEX IF NOT EXISTS idx_monthly_payments_month_key ON public.monthly_payments(month_key);
 CREATE INDEX IF NOT EXISTS idx_monthly_payments_member_id ON public.monthly_payments(member_id);
@@ -128,6 +182,10 @@ CREATE INDEX IF NOT EXISTS idx_payment_attachments_payment_id ON public.payment_
 CREATE INDEX IF NOT EXISTS idx_payment_attachments_month_key ON public.payment_attachments(month_key);
 CREATE INDEX IF NOT EXISTS idx_activity_logs_created_at ON public.activity_logs(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_activity_logs_entity ON public.activity_logs(entity_type, entity_id);
+CREATE INDEX IF NOT EXISTS idx_password_recovery_status_created
+  ON public.password_recovery_requests(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_password_recovery_phone
+  ON public.password_recovery_requests(submitted_phone, created_at DESC);
 
 -- ============================================================================
 -- 3. FUNCTIONS & TRIGGERS
@@ -164,7 +222,8 @@ CREATE TRIGGER trg_monthly_payments_updated_at
   BEFORE UPDATE ON public.monthly_payments
   FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
 
--- 3.2 SECURITY DEFINER RBAC helpers (safe inside RLS policies without recursion)
+-- 3.2 SECURITY DEFINER RBAC & Approval helpers (safe inside RLS policies without recursion)
+-- Requires BOTH account_status = 'approved' AND is_active = TRUE.
 CREATE OR REPLACE FUNCTION public.current_user_role()
 RETURNS TEXT
 LANGUAGE sql
@@ -176,6 +235,7 @@ AS $$
   FROM public.profiles p
   WHERE p.id = auth.uid()
     AND p.is_active = TRUE
+    AND p.account_status = 'approved'
   LIMIT 1;
 $$;
 
@@ -191,7 +251,31 @@ AS $$
     FROM public.profiles p
     WHERE p.id = auth.uid()
       AND p.is_active = TRUE
+      AND p.account_status = 'approved'
   );
+$$;
+
+CREATE OR REPLACE FUNCTION public.is_approved_user()
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT public.is_active_user();
+$$;
+
+CREATE OR REPLACE FUNCTION public.current_user_account_status()
+RETURNS TEXT
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT p.account_status
+  FROM public.profiles p
+  WHERE p.id = auth.uid()
+  LIMIT 1;
 $$;
 
 CREATE OR REPLACE FUNCTION public.has_any_role(allowed_roles TEXT[])
@@ -204,13 +288,38 @@ AS $$
   SELECT COALESCE(public.current_user_role() = ANY(allowed_roles), FALSE);
 $$;
 
+-- Allows an authenticated user to clear their own must_change_password flag
+-- immediately after updating their password via Supabase Auth.
+CREATE OR REPLACE FUNCTION public.clear_must_change_password()
+RETURNS VOID
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF auth.uid() IS NULL THEN
+    RAISE EXCEPTION 'Authentication required';
+  END IF;
+
+  UPDATE public.profiles
+  SET must_change_password = FALSE
+  WHERE id = auth.uid();
+END;
+$$;
+
 GRANT EXECUTE ON FUNCTION public.current_user_role() TO authenticated;
 GRANT EXECUTE ON FUNCTION public.is_active_user() TO authenticated;
+GRANT EXECUTE ON FUNCTION public.is_approved_user() TO authenticated;
+GRANT EXECUTE ON FUNCTION public.current_user_account_status() TO authenticated;
 GRANT EXECUTE ON FUNCTION public.has_any_role(TEXT[]) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.clear_must_change_password() TO authenticated;
 
 -- 3.3 Auto-create user profile when a new auth.users row is created
--- First registered user receives 'admin' atomically; subsequent self-signups receive 'user'.
--- Server-side Admin API provisioning may explicitly assign a role via app_metadata.
+-- IMPORTANT SECURITY POLICY:
+-- - Automatic first-user administrator assignment is DISABLED.
+-- - Every self-registered user ALWAYS starts as role='user', account_status='pending', is_active=FALSE.
+-- - Only server-side Admin API provisioning (app_metadata.provisioned_by_admin = true)
+--   may assign an explicit role and approved status.
 CREATE OR REPLACE FUNCTION public.handle_new_user()
 RETURNS TRIGGER
 LANGUAGE plpgsql
@@ -218,36 +327,54 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 DECLARE
-  v_existing_count INTEGER;
   v_requested_role TEXT;
-  v_assigned_role TEXT;
+  v_requested_status TEXT;
+  v_assigned_role TEXT := 'user';
+  v_assigned_status TEXT := 'pending';
+  v_is_active BOOLEAN := FALSE;
   v_base_username TEXT;
   v_username TEXT;
   v_full_name TEXT;
+  v_phone TEXT;
 BEGIN
-  PERFORM pg_advisory_xact_lock(739104218);
-
-  SELECT COUNT(*) INTO v_existing_count FROM public.profiles;
-
   v_requested_role := COALESCE(NEW.raw_app_meta_data->>'role', '');
+  v_requested_status := COALESCE(NEW.raw_app_meta_data->>'account_status', '');
 
-  IF v_existing_count = 0 THEN
-    v_assigned_role := 'admin';
-  ELSIF v_requested_role IN ('admin', 'supervisor', 'user')
-    AND COALESCE((NEW.raw_app_meta_data->>'provisioned_by_admin')::BOOLEAN, FALSE) = TRUE THEN
-    v_assigned_role := v_requested_role;
+  IF COALESCE((NEW.raw_app_meta_data->>'provisioned_by_admin')::BOOLEAN, FALSE) = TRUE THEN
+    IF v_requested_role IN ('admin', 'supervisor', 'user') THEN
+      v_assigned_role := v_requested_role;
+    END IF;
+    IF v_requested_status IN ('pending', 'approved', 'rejected', 'suspended') THEN
+      v_assigned_status := v_requested_status;
+    ELSE
+      v_assigned_status := 'approved';
+    END IF;
+    v_is_active := (v_assigned_status = 'approved');
   ELSE
     v_assigned_role := 'user';
+    v_assigned_status := 'pending';
+    v_is_active := FALSE;
+  END IF;
+
+  v_phone := COALESCE(
+    NULLIF(trim(COALESCE(NEW.phone, '')), ''),
+    NULLIF(trim(COALESCE(NEW.raw_user_meta_data->>'phone', '')), ''),
+    ''
+  );
+  IF v_phone <> '' AND left(v_phone, 1) <> '+' THEN
+    v_phone := '+' || regexp_replace(v_phone, '[^0-9]', '', 'g');
   END IF;
 
   v_base_username := NULLIF(trim(COALESCE(NEW.raw_user_meta_data->>'username', '')), '');
   IF v_base_username IS NULL THEN
-    IF NEW.email IS NOT NULL AND NEW.email LIKE '%@familyfund.local' THEN
+    IF v_phone <> '' THEN
+      v_base_username := v_phone;
+    ELSIF NEW.email IS NOT NULL AND NEW.email LIKE '%@familyfund.local' THEN
+      v_base_username := split_part(NEW.email, '@', 1);
+    ELSIF NEW.email IS NOT NULL AND NEW.email LIKE '%@users.familyfund.app' THEN
       v_base_username := split_part(NEW.email, '@', 1);
     ELSIF NEW.email IS NOT NULL AND NEW.email <> '' THEN
       v_base_username := NEW.email;
-    ELSIF NEW.phone IS NOT NULL AND NEW.phone <> '' THEN
-      v_base_username := NEW.phone;
     ELSE
       v_base_username := 'user_' || substr(NEW.id::TEXT, 1, 8);
     END IF;
@@ -263,15 +390,27 @@ BEGIN
     v_username
   );
 
-  INSERT INTO public.profiles (id, username, email, full_name, phone, role, is_active)
+  INSERT INTO public.profiles (
+    id,
+    username,
+    email,
+    full_name,
+    phone,
+    role,
+    account_status,
+    is_active,
+    approved_at
+  )
   VALUES (
     NEW.id,
     v_username,
     NEW.email,
     v_full_name,
-    COALESCE(NEW.phone, ''),
+    v_phone,
     v_assigned_role,
-    TRUE
+    v_assigned_status,
+    v_is_active,
+    CASE WHEN v_assigned_status = 'approved' THEN NOW() ELSE NULL END
   )
   ON CONFLICT (id) DO NOTHING;
 
@@ -419,23 +558,29 @@ ALTER TABLE public.family_members ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.monthly_payments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.payment_attachments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.activity_logs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.password_recovery_requests ENABLE ROW LEVEL SECURITY;
 
 -- 4.1 profiles policies
+-- Users can always read their OWN profile (so pending/rejected/suspended screens work),
+-- while ONLY approved admins/supervisors can view other profiles.
 DROP POLICY IF EXISTS "profiles_select_self_or_admin" ON public.profiles;
 CREATE POLICY "profiles_select_self_or_admin"
   ON public.profiles FOR SELECT
   TO authenticated
   USING (id = auth.uid() OR public.has_any_role(ARRAY['admin', 'supervisor']));
 
+-- Approved users can only update non-privileged fields on their own profile;
+-- role, account_status, is_active, approved_by, approved_at, and must_change_password are immutable by self.
 DROP POLICY IF EXISTS "profiles_update_self_safe" ON public.profiles;
 CREATE POLICY "profiles_update_self_safe"
   ON public.profiles FOR UPDATE
   TO authenticated
-  USING (id = auth.uid() AND public.is_active_user())
+  USING (id = auth.uid() AND public.is_approved_user())
   WITH CHECK (
     id = auth.uid()
     AND role = public.current_user_role()
-    AND is_active = public.is_active_user()
+    AND account_status = public.current_user_account_status()
+    AND is_active = public.is_approved_user()
   );
 
 DROP POLICY IF EXISTS "profiles_admin_all" ON public.profiles;
@@ -445,12 +590,12 @@ CREATE POLICY "profiles_admin_all"
   USING (public.has_any_role(ARRAY['admin']))
   WITH CHECK (public.has_any_role(ARRAY['admin']));
 
--- 4.2 fund_settings policies
+-- 4.2 fund_settings policies (approved users only)
 DROP POLICY IF EXISTS "fund_settings_select_active" ON public.fund_settings;
 CREATE POLICY "fund_settings_select_active"
   ON public.fund_settings FOR SELECT
   TO authenticated
-  USING (public.is_active_user());
+  USING (public.is_approved_user());
 
 DROP POLICY IF EXISTS "fund_settings_update_admin_supervisor" ON public.fund_settings;
 CREATE POLICY "fund_settings_update_admin_supervisor"
@@ -459,12 +604,12 @@ CREATE POLICY "fund_settings_update_admin_supervisor"
   USING (public.has_any_role(ARRAY['admin', 'supervisor']))
   WITH CHECK (public.has_any_role(ARRAY['admin', 'supervisor']));
 
--- 4.3 family_members policies
+-- 4.3 family_members policies (approved users only)
 DROP POLICY IF EXISTS "family_members_select_active" ON public.family_members;
 CREATE POLICY "family_members_select_active"
   ON public.family_members FOR SELECT
   TO authenticated
-  USING (public.is_active_user());
+  USING (public.is_approved_user());
 
 DROP POLICY IF EXISTS "family_members_insert_admin_supervisor" ON public.family_members;
 CREATE POLICY "family_members_insert_admin_supervisor"
@@ -485,12 +630,12 @@ CREATE POLICY "family_members_delete_admin_supervisor"
   TO authenticated
   USING (public.has_any_role(ARRAY['admin', 'supervisor']));
 
--- 4.4 monthly_payments policies
+-- 4.4 monthly_payments policies (approved users only)
 DROP POLICY IF EXISTS "monthly_payments_select_active" ON public.monthly_payments;
 CREATE POLICY "monthly_payments_select_active"
   ON public.monthly_payments FOR SELECT
   TO authenticated
-  USING (public.is_active_user());
+  USING (public.is_approved_user());
 
 DROP POLICY IF EXISTS "monthly_payments_insert_admin_supervisor" ON public.monthly_payments;
 CREATE POLICY "monthly_payments_insert_admin_supervisor"
@@ -511,12 +656,12 @@ CREATE POLICY "monthly_payments_delete_admin_supervisor"
   TO authenticated
   USING (public.has_any_role(ARRAY['admin', 'supervisor']));
 
--- 4.5 payment_attachments policies
+-- 4.5 payment_attachments policies (approved users only)
 DROP POLICY IF EXISTS "payment_attachments_select_active" ON public.payment_attachments;
 CREATE POLICY "payment_attachments_select_active"
   ON public.payment_attachments FOR SELECT
   TO authenticated
-  USING (public.is_active_user());
+  USING (public.is_approved_user());
 
 DROP POLICY IF EXISTS "payment_attachments_insert_admin_supervisor" ON public.payment_attachments;
 CREATE POLICY "payment_attachments_insert_admin_supervisor"
@@ -530,12 +675,26 @@ CREATE POLICY "payment_attachments_delete_admin_supervisor"
   TO authenticated
   USING (public.has_any_role(ARRAY['admin', 'supervisor']));
 
--- 4.6 activity_logs policies (append-only via triggers & server functions)
+-- 4.6 activity_logs policies (approved users read-only; inserts via triggers & server functions)
 DROP POLICY IF EXISTS "activity_logs_select_active" ON public.activity_logs;
 CREATE POLICY "activity_logs_select_active"
   ON public.activity_logs FOR SELECT
   TO authenticated
-  USING (public.is_active_user());
+  USING (public.is_approved_user());
+
+-- 4.7 password_recovery_requests policies (approved admins only; requests created via server API)
+DROP POLICY IF EXISTS "password_recovery_admin_select" ON public.password_recovery_requests;
+CREATE POLICY "password_recovery_admin_select"
+  ON public.password_recovery_requests FOR SELECT
+  TO authenticated
+  USING (public.has_any_role(ARRAY['admin']));
+
+DROP POLICY IF EXISTS "password_recovery_admin_update" ON public.password_recovery_requests;
+CREATE POLICY "password_recovery_admin_update"
+  ON public.password_recovery_requests FOR UPDATE
+  TO authenticated
+  USING (public.has_any_role(ARRAY['admin']))
+  WITH CHECK (public.has_any_role(ARRAY['admin']));
 
 -- ============================================================================
 -- 5. SUPABASE STORAGE PRIVATE BUCKET & OBJECT ACCESS POLICIES
@@ -560,7 +719,7 @@ CREATE POLICY "fund_attachments_read_active"
   TO authenticated
   USING (
     bucket_id = 'fund-attachments'
-    AND public.is_active_user()
+    AND public.is_approved_user()
   );
 
 DROP POLICY IF EXISTS "fund_attachments_upload_admin_supervisor" ON storage.objects;
@@ -595,7 +754,8 @@ BEGIN
     'monthly_payments',
     'payment_attachments',
     'profiles',
-    'activity_logs'
+    'activity_logs',
+    'password_recovery_requests'
   ]
   LOOP
     IF NOT EXISTS (
@@ -610,3 +770,24 @@ BEGIN
   END LOOP;
 END;
 $$;
+
+-- ============================================================================
+-- 7. SECURE INITIAL ADMINISTRATOR PROMOTION PROCEDURE (Run Manually Once)
+-- ============================================================================
+-- Step 1: Register your administrator account through the app registration form
+--         using your Bahrain mobile number (+973XXXXXXXX) and a strong password.
+--         (It will be created safely with role='user' and account_status='pending'.)
+-- Step 2: Run ONLY the following SQL statement in Supabase SQL Editor, replacing
+--         '+97333000000' with your registered Bahrain mobile number:
+--
+--   UPDATE public.profiles
+--   SET role = 'admin',
+--       account_status = 'approved',
+--       is_active = TRUE,
+--       approved_at = NOW(),
+--       status_reason = 'Initial administrator provisioned via Supabase SQL Editor'
+--   WHERE phone = '+97333000000';
+--
+-- Alternatively, set ADMIN_BOOTSTRAP_SECRET in server environment variables and
+-- invoke POST /api/auth/bootstrap-admin once while zero approved admins exist.
+-- ============================================================================

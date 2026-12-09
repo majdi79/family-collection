@@ -1,11 +1,25 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { User } from '@supabase/supabase-js';
-import { Check, KeyRound, RotateCcw, Shield, X } from 'lucide-react';
 import {
-  changeOwnPassword,
-  hasRealEmailAddress,
-  isPhoneAuthenticatedUser,
+  Check,
+  Copy,
+  KeyRound,
+  RotateCcw,
+  Shield,
+  ShieldCheck,
+  Smartphone,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
+  changeOwnPasswordVerified,
+  enrollTotpFactor,
+  listTotpFactors,
   mapAuthErrorToArabic,
+  TotpEnrollmentResult,
+  TotpFactorSummary,
+  unenrollTotpFactor,
+  verifyTotpCode,
 } from '../supabase';
 import {
   DEFAULT_REMINDER_TEMPLATE,
@@ -14,7 +28,8 @@ import {
   UserFund,
   UserProfile,
 } from '../types';
-import { ROLE_LABELS } from '../utils/permissions';
+import { checkStrongPassword } from '../utils/format';
+import { ACCOUNT_STATUS_LABELS, ROLE_LABELS } from '../utils/permissions';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -54,13 +69,36 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Change password state
+  // Change password state (verified with current password)
   const [showPasswordForm, setShowPasswordForm] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
   const [changingPassword, setChangingPassword] = useState(false);
   const [passwordError, setPasswordError] = useState<string | null>(null);
   const [passwordSuccess, setPasswordSuccess] = useState(false);
+
+  // Free TOTP Authenticator App MFA state
+  const [totpFactors, setTotpFactors] = useState<TotpFactorSummary[]>([]);
+  const [loadingMfa, setLoadingMfa] = useState(false);
+  const [mfaEnrollment, setMfaEnrollment] = useState<TotpEnrollmentResult | null>(null);
+  const [mfaVerifyCode, setMfaVerifyCode] = useState('');
+  const [mfaBusy, setMfaBusy] = useState(false);
+  const [mfaError, setMfaError] = useState<string | null>(null);
+  const [mfaSuccess, setMfaSuccess] = useState<string | null>(null);
+  const [copiedSecret, setCopiedSecret] = useState(false);
+
+  const refreshMfaFactors = useCallback(async () => {
+    setLoadingMfa(true);
+    try {
+      const list = await listTotpFactors();
+      setTotpFactors(list.filter((f) => f.status === 'verified'));
+    } catch {
+      setTotpFactors([]);
+    } finally {
+      setLoadingMfa(false);
+    }
+  }, []);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -68,16 +106,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setReminderTemplate(fund.reminderTemplate);
     setError(null);
     setShowPasswordForm(false);
+    setCurrentPassword('');
     setNewPassword('');
     setConfirmNewPassword('');
     setPasswordError(null);
     setPasswordSuccess(false);
-  }, [isOpen, fund]);
+    setMfaEnrollment(null);
+    setMfaVerifyCode('');
+    setMfaError(null);
+    setMfaSuccess(null);
+    void refreshMfaFactors();
+  }, [isOpen, fund, refreshMfaFactors]);
 
   if (!isOpen) return null;
-
-  const isPhoneUser = isPhoneAuthenticatedUser(authUser);
-  const hasRealEmail = hasRealEmailAddress(authUser);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -104,8 +145,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const handlePasswordUpdate = async () => {
     setPasswordError(null);
     setPasswordSuccess(false);
-    if (newPassword.length < FIELD_LIMITS.PASSWORD_MIN) {
-      setPasswordError(`كلمة المرور الجديدة يجب أن تكون ${FIELD_LIMITS.PASSWORD_MIN} أحرف على الأقل.`);
+    if (!currentPassword) {
+      setPasswordError('يرجى إدخال كلمة المرور الحالية للتأكيد.');
+      return;
+    }
+    const strength = checkStrongPassword(newPassword);
+    if (!strength.isValid) {
+      setPasswordError(strength.errorMessage || 'كلمة المرور الجديدة لا تستوفي شروط القوة.');
       return;
     }
     if (newPassword !== confirmNewPassword) {
@@ -115,8 +161,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
     setChangingPassword(true);
     try {
-      await changeOwnPassword(newPassword);
+      await changeOwnPasswordVerified({
+        currentPassword,
+        newPassword,
+        user: authUser,
+        profile,
+      });
       setPasswordSuccess(true);
+      setCurrentPassword('');
       setNewPassword('');
       setConfirmNewPassword('');
     } catch (err) {
@@ -126,11 +178,68 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
+  const handleStartMfaEnroll = async () => {
+    setMfaError(null);
+    setMfaSuccess(null);
+    setMfaBusy(true);
+    try {
+      const enrolled = await enrollTotpFactor('صندوق العائلة');
+      setMfaEnrollment(enrolled);
+      setMfaVerifyCode('');
+    } catch (err) {
+      setMfaError(err instanceof Error ? err.message : 'تعذّر بدء تفعيل المصادقة الثنائية.');
+    } finally {
+      setMfaBusy(false);
+    }
+  };
+
+  const handleVerifyMfaEnroll = async () => {
+    if (!mfaEnrollment) return;
+    setMfaError(null);
+    setMfaBusy(true);
+    try {
+      await verifyTotpCode(mfaEnrollment.factorId, mfaVerifyCode);
+      setMfaEnrollment(null);
+      setMfaVerifyCode('');
+      setMfaSuccess('تم تفعيل المصادقة الثنائية عبر تطبيق المصادقة بنجاح.');
+      await refreshMfaFactors();
+    } catch (err) {
+      setMfaError(err instanceof Error ? err.message : 'رمز التحقق غير صحيح.');
+    } finally {
+      setMfaBusy(false);
+    }
+  };
+
+  const handleUnenrollMfa = async (factorId: string) => {
+    setMfaError(null);
+    setMfaSuccess(null);
+    setMfaBusy(true);
+    try {
+      await unenrollTotpFactor(factorId);
+      setMfaSuccess('تم إلغاء تفعيل تطبيق المصادقة بنجاح.');
+      await refreshMfaFactors();
+    } catch (err) {
+      setMfaError(err instanceof Error ? err.message : 'تعذّر إلغاء المصادقة الثنائية.');
+    } finally {
+      setMfaBusy(false);
+    }
+  };
+
+  const handleCopySecret = async (secret: string) => {
+    try {
+      await navigator.clipboard.writeText(secret);
+      setCopiedSecret(true);
+      setTimeout(() => setCopiedSecret(false), 2000);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/50 backdrop-blur-[2px] p-0 sm:p-4"
       onClick={(e) => {
-        if (e.target === e.currentTarget && !saving && !changingPassword) onClose();
+        if (e.target === e.currentTarget && !saving && !changingPassword && !mfaBusy) onClose();
       }}
     >
       <div
@@ -148,7 +257,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            disabled={saving || changingPassword}
+            disabled={saving || changingPassword || mfaBusy}
             aria-label="إغلاق"
             className="min-h-[44px] min-w-[44px] flex items-center justify-center text-slate-500 hover:text-slate-900 rounded-lg transition-colors cursor-pointer"
           >
@@ -165,11 +274,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           <div className="bg-slate-50 border border-slate-200 rounded-xl divide-y divide-slate-200 text-sm">
             <div className="flex items-center justify-between py-3 px-4">
-              <span className="text-slate-600">
-                {isPhoneUser ? 'رقم الهاتف المسجل' : 'اسم المستخدم'}
+              <span className="text-slate-600">الاسم</span>
+              <span className="font-semibold text-slate-900">
+                {profile?.fullName || username}
               </span>
+            </div>
+            <div className="flex items-center justify-between py-3 px-4">
+              <span className="text-slate-600">رقم الجوال / المعرّف</span>
               <span className="font-mono font-semibold text-slate-900" dir="ltr">
-                {username}
+                {profile?.phone || username}
               </span>
             </div>
             <div className="flex items-center justify-between py-3 px-4">
@@ -180,24 +293,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </span>
             </div>
             <div className="flex items-center justify-between py-3 px-4">
-              <span className="text-slate-600">العملة المعتمدة</span>
-              <span className="font-semibold text-slate-900">{FIXED_CURRENCY_LABEL}</span>
+              <span className="text-slate-600">حالة الحساب</span>
+              <span className="font-semibold text-emerald-700">
+                {profile ? ACCOUNT_STATUS_LABELS[profile.accountStatus] : ACCOUNT_STATUS_LABELS.approved}
+              </span>
             </div>
             <div className="flex items-center justify-between py-3 px-4">
-              <span className="text-slate-600">طريقة الدخول والاستعادة</span>
-              <span className="font-medium text-slate-900">
-                {isPhoneUser
-                  ? 'برمز تحقق SMS على الهاتف'
-                  : hasRealEmail
-                    ? 'بريد إلكتروني (استعادة تلقائية)'
-                    : 'حساب باسم مستخدم'}
-              </span>
+              <span className="text-slate-600">العملة المعتمدة</span>
+              <span className="font-semibold text-slate-900">{FIXED_CURRENCY_LABEL}</span>
             </div>
           </div>
 
           {!canEditFundSettings && (
             <div className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-4 py-3">
-              صلاحيتك الحالية (للقراءة فقط) لا تسمح بتعديل اسم الصندوق أو قالب التذكير.
+              صلاحيتك الحالية (للقراءة فقط) لا تسمح بتعديل اسم الصندوق أو قالب التذكير، ولكن يمكنك
+              تغيير كلمة مرورك وتفعيل المصادقة الثنائية أدناه.
             </div>
           )}
 
@@ -236,7 +346,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
             <textarea
               id="reminder-template"
-              rows={5}
+              rows={4}
               required
               disabled={!canEditFundSettings}
               maxLength={FIELD_LIMITS.REMINDER_TEMPLATE_MAX}
@@ -272,75 +382,222 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             )}
           </div>
 
-          {/* Change Password Section (for non-phone-only users) */}
-          {!isPhoneUser && (
-            <div className="pt-4 border-t border-slate-200 space-y-3">
-              <button
-                type="button"
-                onClick={() => {
-                  setShowPasswordForm((v) => !v);
-                  setPasswordError(null);
-                  setPasswordSuccess(false);
-                }}
-                className="inline-flex items-center gap-2 text-sm font-medium text-teal-800 hover:text-teal-900 cursor-pointer"
-              >
-                <KeyRound className="w-4 h-4" />
-                <span>{showPasswordForm ? 'إخفاء تغيير كلمة المرور' : 'تغيير كلمة المرور'}</span>
-              </button>
+          {/* Secure Change Password Section (All Users) */}
+          <div className="pt-4 border-t border-slate-200 space-y-3">
+            <button
+              type="button"
+              onClick={() => {
+                setShowPasswordForm((v) => !v);
+                setPasswordError(null);
+                setPasswordSuccess(false);
+              }}
+              className="inline-flex items-center gap-2 text-sm font-semibold text-teal-800 hover:text-teal-900 cursor-pointer"
+            >
+              <KeyRound className="w-4 h-4" />
+              <span>{showPasswordForm ? 'إخفاء تغيير كلمة المرور' : 'تغيير كلمة المرور'}</span>
+            </button>
 
-              {showPasswordForm && (
-                <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
-                  {passwordError && (
-                    <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
-                      {passwordError}
-                    </p>
-                  )}
-                  {passwordSuccess && (
-                    <p className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2 flex items-center gap-1.5">
-                      <Check className="w-4 h-4 shrink-0" />
-                      <span>تم تحديث كلمة المرور بنجاح.</span>
-                    </p>
-                  )}
+            {showPasswordForm && (
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
+                {passwordError && (
+                  <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+                    {passwordError}
+                  </p>
+                )}
+                {passwordSuccess && (
+                  <p className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2 flex items-center gap-1.5">
+                    <Check className="w-4 h-4 shrink-0" />
+                    <span>تم تحديث كلمة المرور بنجاح.</span>
+                  </p>
+                )}
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs font-medium text-slate-600 mb-1">
-                        كلمة المرور الجديدة
-                      </label>
-                      <input
-                        type="password"
-                        value={newPassword}
-                        onChange={(e) => setNewPassword(e.target.value)}
-                        dir="ltr"
-                        className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm text-left"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-600 mb-1">
-                        تأكيد الجديدة
-                      </label>
-                      <input
-                        type="password"
-                        value={confirmNewPassword}
-                        onChange={(e) => setConfirmNewPassword(e.target.value)}
-                        dir="ltr"
-                        className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm text-left"
-                      />
-                    </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">
+                    كلمة المرور الحالية
+                  </label>
+                  <input
+                    type="password"
+                    autoComplete="current-password"
+                    value={currentPassword}
+                    onChange={(e) => setCurrentPassword(e.target.value)}
+                    dir="ltr"
+                    className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm text-left"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1">
+                      كلمة المرور الجديدة (8+ أحرف، A-z، رقم)
+                    </label>
+                    <input
+                      type="password"
+                      autoComplete="new-password"
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                      dir="ltr"
+                      className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm text-left"
+                    />
                   </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1">
+                      تأكيد الجديدة
+                    </label>
+                    <input
+                      type="password"
+                      autoComplete="new-password"
+                      value={confirmNewPassword}
+                      onChange={(e) => setConfirmNewPassword(e.target.value)}
+                      dir="ltr"
+                      className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm text-left"
+                    />
+                  </div>
+                </div>
 
+                <button
+                  type="button"
+                  onClick={() => void handlePasswordUpdate()}
+                  disabled={changingPassword}
+                  className="h-10 px-4 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer"
+                >
+                  {changingPassword ? 'جارٍ التحديث...' : 'تحديث كلمة المرور'}
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Optional Free Authenticator App TOTP MFA (Zero SMS Charges) */}
+          <div className="pt-4 border-t border-slate-200 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Smartphone className="w-4 h-4 text-teal-700" />
+                <span className="text-sm font-semibold text-slate-900">
+                  المصادقة الثنائية (تطبيق المصادقة — مجاني)
+                </span>
+              </div>
+              <span
+                className={`text-xs font-semibold ${
+                  totpFactors.length > 0 ? 'text-emerald-700' : 'text-slate-500'
+                }`}
+              >
+                {loadingMfa ? '...' : totpFactors.length > 0 ? 'مفعّلة' : 'اختيارية'}
+              </span>
+            </div>
+
+            <p className="text-xs text-slate-500 leading-relaxed">
+              أضف طبقة حماية إضافية باستخدام Google Authenticator أو Microsoft Authenticator أو
+              Apple Passwords بدون أي رسوم رسائل SMS.
+            </p>
+
+            {mfaError && (
+              <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+                {mfaError}
+              </p>
+            )}
+            {mfaSuccess && (
+              <p className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2 flex items-center gap-1.5">
+                <ShieldCheck className="w-4 h-4 shrink-0" />
+                <span>{mfaSuccess}</span>
+              </p>
+            )}
+
+            {totpFactors.length > 0 ? (
+              <div className="space-y-2">
+                {totpFactors.map((factor) => (
+                  <div
+                    key={factor.id}
+                    className="bg-emerald-50/70 border border-emerald-200 rounded-xl px-4 py-3 flex items-center justify-between gap-3"
+                  >
+                    <div className="text-xs">
+                      <div className="font-semibold text-emerald-950">{factor.friendlyName}</div>
+                      <div className="text-emerald-800 mt-0.5">حماية TOTP نشطة عند تسجيل الدخول</div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={mfaBusy}
+                      onClick={() => void handleUnenrollMfa(factor.id)}
+                      className="h-8 px-3 bg-white border border-red-200 hover:bg-red-50 text-red-700 text-xs font-medium rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>إيقاف</span>
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : mfaEnrollment ? (
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
+                <p className="text-xs text-slate-700 leading-relaxed">
+                  1. امسح رمز QR التالي باستخدام تطبيق المصادقة على جوالك (أو انسخ المفتاح السري):
+                </p>
+                {mfaEnrollment.qrCode && (
+                  <div className="flex justify-center bg-white border border-slate-200 rounded-xl p-3">
+                    <img
+                      src={mfaEnrollment.qrCode}
+                      alt="رمز QR لتطبيق المصادقة"
+                      className="w-40 h-40"
+                    />
+                  </div>
+                )}
+                <div className="bg-white border border-slate-200 rounded-lg px-3 py-2 flex items-center justify-between gap-2">
+                  <span className="text-xs font-mono text-slate-800 break-all" dir="ltr">
+                    {mfaEnrollment.secret}
+                  </span>
                   <button
                     type="button"
-                    onClick={() => void handlePasswordUpdate()}
-                    disabled={changingPassword}
-                    className="h-10 px-4 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer"
+                    onClick={() => void handleCopySecret(mfaEnrollment.secret)}
+                    className="h-8 px-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-medium rounded-md inline-flex items-center gap-1 shrink-0 cursor-pointer"
                   >
-                    {changingPassword ? 'جارٍ التحديث...' : 'تحديث كلمة المرور'}
+                    {copiedSecret ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copiedSecret ? 'نُسخ' : 'نسخ'}</span>
                   </button>
                 </div>
-              )}
-            </div>
-          )}
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    2. أدخل الرمز المكوّن من 6 أرقام من التطبيق للتأكيد:
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      value={mfaVerifyCode}
+                      onChange={(e) => setMfaVerifyCode(e.target.value)}
+                      placeholder="000000"
+                      dir="ltr"
+                      className="flex-1 h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm font-mono tracking-[0.25em] text-center"
+                    />
+                    <button
+                      type="button"
+                      disabled={mfaBusy}
+                      onClick={() => void handleVerifyMfaEnroll()}
+                      className="h-10 px-4 bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white text-xs font-semibold rounded-lg cursor-pointer whitespace-nowrap"
+                    >
+                      {mfaBusy ? 'جارٍ التحقق...' : 'تأكيد وتفعيل'}
+                    </button>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setMfaEnrollment(null)}
+                  className="text-xs text-slate-500 hover:text-slate-800 cursor-pointer"
+                >
+                  إلغاء الإعداد
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={mfaBusy}
+                onClick={() => void handleStartMfaEnroll()}
+                className="h-10 px-4 bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-900 text-xs font-semibold rounded-lg inline-flex items-center gap-2 cursor-pointer"
+              >
+                <ShieldCheck className="w-4 h-4" />
+                <span>{mfaBusy ? 'جارٍ التجهيز...' : 'تفعيل تطبيق المصادقة (TOTP)'}</span>
+              </button>
+            )}
+          </div>
 
           <div className="pt-2 flex items-center gap-3 sticky bottom-0 bg-white pb-safe">
             {canEditFundSettings && (

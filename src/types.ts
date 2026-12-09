@@ -4,6 +4,8 @@ export type ActiveTab = 'ledger' | 'members' | 'reminders' | 'reports' | 'operat
 
 export type UserRole = 'admin' | 'supervisor' | 'user';
 
+export type AccountStatus = 'pending' | 'approved' | 'rejected' | 'suspended';
+
 export type DatabaseConnectionState = 'connecting' | 'connected' | 'error' | 'unconfigured';
 
 export interface UserProfile {
@@ -13,9 +15,37 @@ export interface UserProfile {
   fullName: string;
   phone: string;
   role: UserRole;
+  accountStatus: AccountStatus;
   isActive: boolean;
+  approvedBy?: string | null;
+  approvedAt?: string | null;
+  statusReason?: string;
+  mustChangePassword?: boolean;
   createdAt?: string;
   updatedAt?: string;
+}
+
+export interface PasswordRecoveryRequest {
+  id: string;
+  userId: string | null;
+  submittedFullName: string;
+  submittedPhone: string;
+  verificationCode: string;
+  identityNote: string;
+  status: 'pending' | 'completed' | 'rejected' | 'expired';
+  resolvedBy?: string | null;
+  resolvedAt?: string | null;
+  resolutionNote?: string;
+  expiresAt: string;
+  createdAt: string;
+  matchedUser?: {
+    id: string;
+    fullName: string;
+    phone: string;
+    username: string;
+    role: UserRole;
+    accountStatus: AccountStatus;
+  } | null;
 }
 
 export interface UserFund {
@@ -103,7 +133,10 @@ export interface ImportSummary {
 export const FIELD_LIMITS = {
   USERNAME_MIN: 3,
   USERNAME_MAX: 32,
-  PASSWORD_MIN: 6,
+  FULL_NAME_MIN: 2,
+  FULL_NAME_MAX: 80,
+  PASSWORD_MIN: 8,
+  PASSWORD_MAX: 128,
   FUND_NAME_MAX: 80,
   CURRENCY_MAX: 12,
   REMINDER_TEMPLATE_MAX: 600,
@@ -113,6 +146,7 @@ export const FIELD_LIMITS = {
   AMOUNT_MIN: 0,
   AMOUNT_MAX: 1000000,
   NOTE_MAX: 160,
+  STATUS_REASON_MAX: 240,
   ATTACHMENT_TITLE_MAX: 140,
   MAX_ATTACHMENT_BYTES: 10 * 1024 * 1024,
 } as const;
@@ -120,6 +154,7 @@ export const FIELD_LIMITS = {
 export const FIELD_PATTERNS = {
   ID: /^[a-zA-Z0-9_-]+$/,
   USERNAME: /^[a-zA-Z0-9._-]{3,32}$/,
+  BAHRAIN_E164: /^\+973[1-9][0-9]{7}$/,
   MONTH_KEY: /^[0-9]{4}-(0[1-9]|1[0-2])$/,
   DATE_STR: /^(|[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01]))$/,
   PHONE: /^[0-9+\-\s()]{0,24}$/,
