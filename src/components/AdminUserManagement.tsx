@@ -161,6 +161,7 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
   const [copiedTempPassword, setCopiedTempPassword] = useState(false);
 
   // Recovery requests state
+  const [recoveryCodes, setRecoveryCodes] = useState<Record<string, string>>({});
   const [recoveryNotes, setRecoveryNotes] = useState<Record<string, string>>({});
   const [recoveryCustomPw, setRecoveryCustomPw] = useState<Record<string, string>>({});
   const [resolvingRequestId, setResolvingRequestId] = useState<string | null>(null);
@@ -548,7 +549,12 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
     action: 'approve' | 'reject'
   ) => {
     setUsersError(null);
+    const verificationCode = (recoveryCodes[req.id] || '').trim().toUpperCase();
     const customPw = (recoveryCustomPw[req.id] || '').trim();
+    if (action === 'approve' && !verificationCode) {
+      setUsersError('يرجى إدخال رمز التحقق الذي أبلغك به صاحب الطلب قبل اعتماد إعادة التعيين.');
+      return;
+    }
     if (action === 'approve' && customPw) {
       const strength = checkStrongPassword(customPw);
       if (!strength.isValid) {
@@ -562,6 +568,7 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
       const result = await adminResolveRecoveryRequest({
         requestId: req.id,
         action,
+        ...(action === 'approve' ? { verificationCode } : {}),
         resolutionNote: (recoveryNotes[req.id] || '').trim(),
         ...(action === 'approve' && customPw ? { temporaryPassword: customPw } : {}),
       });
@@ -572,7 +579,8 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
           phone: result.phone || req.submittedPhone,
           password: result.temporaryPassword,
         });
-        onNotify('تم اعتماد طلب الاستعادة وإصدار كلمة مرور مؤقتة.');
+        setRecoveryCodes((prev) => ({ ...prev, [req.id]: '' }));
+        onNotify('تم التحقق من الرمز واعتماد طلب الاستعادة وإصدار كلمة مرور مؤقتة.');
       } else {
         onNotify('تم رفض طلب استعادة كلمة المرور.');
       }
@@ -581,6 +589,7 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
       await onDataMutated();
     } catch (err) {
       setUsersError(err instanceof Error ? err.message : 'تعذّر معالجة طلب استعادة كلمة المرور.');
+      await loadAdminSecurityData();
     } finally {
       setResolvingRequestId(null);
     }
@@ -784,7 +793,7 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
                   onChange={(e) => setNewLinkedMemberId(e.target.value)}
                   className="h-9 px-3 rounded-lg border border-slate-300 bg-white text-xs"
                 >
-                  <option value="">ربط بسجل عضو عائلة (تلقائي برقم الجوال أو اختر)</option>
+                  <option value="">اختر سجل عضو العائلة المعتمد (مطلوب لعرض السجلات)</option>
                   {members.map((m) => (
                     <option key={m.id} value={m.id}>
                       {m.name} {m.phone ? `(${m.phone})` : ''}
@@ -894,9 +903,9 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
                             [pending.id]: e.target.value,
                           }))
                         }
-                        className="h-9 px-2.5 rounded-lg border border-slate-300 bg-white text-xs max-w-[180px]"
+                        className="h-9 px-2.5 rounded-lg border border-slate-300 bg-white text-xs max-w-[190px]"
                       >
-                        <option value="">ربط تلقائي بالرقم</option>
+                        <option value="">بدون ربط (اختر سجل العضو)</option>
                         {members.map((m) => (
                           <option key={m.id} value={m.id}>
                             {m.name}
@@ -990,7 +999,7 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
                 onChange={(e) => setEditLinkedMemberId(e.target.value)}
                 className="h-10 px-3 rounded-lg border border-slate-300 bg-white text-xs"
               >
-                <option value="">ربط تلقائي برقم الجوال</option>
+                <option value="">بدون ربط (لن يرى سجلات حتى يُربط)</option>
                 {members.map((m) => (
                   <option key={m.id} value={m.id}>
                     {m.name}
@@ -1177,9 +1186,13 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
                       {u.role === 'member' && (
                         <div className="text-[11px] text-slate-500 mt-0.5">
                           السجل المرتبط:{' '}
-                          <span className="font-medium text-teal-800">
-                            {linkedMemberName || 'مطابقة تلقائية برقم الجوال'}
-                          </span>
+                          {linkedMemberName ? (
+                            <span className="font-medium text-teal-800">{linkedMemberName}</span>
+                          ) : (
+                            <span className="font-medium text-amber-700">
+                              غير مرتبط بعد — اختر السجل من زر التعديل
+                            </span>
+                          )}
                         </div>
                       )}
                     </td>
@@ -1347,8 +1360,8 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
             </span>
           </h4>
           <p className="text-xs text-slate-500 mt-0.5">
-            تحقّق من رمز المرجع وهوية صاحب الطلب هاتفياً أو شخصياً، ثم أصدر كلمة مرور مؤقتة لمرة
-            واحدة.
+            الرموز محفوظة بشكل مشفّر (Salted SHA-256) ومحددة الصلاحية. اطلب رمز التحقق الكامل من
+            صاحب الطلب هاتفياً أو شخصياً وأدخله أدناه للتحقق قبل إصدار كلمة مرور مؤقتة.
           </p>
         </div>
 
@@ -1361,6 +1374,8 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
             {recoveryRequests.map((req) => {
               const isPendingReq = req.status === 'pending';
               const resolving = resolvingRequestId === req.id;
+              const failedCount = req.failedAttempts ?? 0;
+              const maxCount = req.maxAttempts ?? 5;
               return (
                 <div
                   key={req.id}
@@ -1375,9 +1390,10 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
                       <div className="flex flex-wrap items-center gap-2">
                         <span
                           dir="ltr"
+                          title="مرجع مقنّع للرمز (الرمز الكامل لا يُخزّن كنص صريح)"
                           className="px-2 py-0.5 bg-slate-900 text-white rounded font-mono text-xs font-bold"
                         >
-                          {req.verificationCode}
+                          {req.verificationCodeHint || req.verificationCode}
                         </span>
                         <span className="font-semibold text-sm text-slate-900">
                           {req.submittedFullName}
@@ -1389,7 +1405,7 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
                       {req.identityNote && (
                         <p className="text-xs text-slate-600">ملاحظة التحقق: {req.identityNote}</p>
                       )}
-                      <div className="text-[11px] text-slate-500">
+                      <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-x-3 gap-y-0.5">
                         {req.matchedUser ? (
                           <span className="text-emerald-800">
                             حساب مطابق: {req.matchedUser.fullName || req.matchedUser.username} (
@@ -1399,6 +1415,19 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
                         ) : (
                           <span className="text-red-700">
                             لا يوجد حساب مسجل مطابق لرقم الجوال هذا.
+                          </span>
+                        )}
+                        {req.expiresAt && (
+                          <span>
+                            ينتهي:{' '}
+                            <span className="font-mono" dir="ltr">
+                              {formatDateTime(req.expiresAt)}
+                            </span>
+                          </span>
+                        )}
+                        {failedCount > 0 && (
+                          <span className="text-amber-700 font-medium">
+                            محاولات خاطئة: {failedCount}/{maxCount}
                           </span>
                         )}
                       </div>
@@ -1426,12 +1455,25 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
                     <div className="flex flex-wrap items-center gap-2 pt-1">
                       <input
                         type="text"
+                        value={recoveryCodes[req.id] || ''}
+                        onChange={(e) =>
+                          setRecoveryCodes((prev) => ({
+                            ...prev,
+                            [req.id]: e.target.value.toUpperCase(),
+                          }))
+                        }
+                        placeholder="أدخل رمز التحقق (FC-XXXX-XXXX)"
+                        dir="ltr"
+                        className="w-48 h-9 px-2.5 rounded-lg border border-teal-300 bg-white text-xs font-mono uppercase"
+                      />
+                      <input
+                        type="text"
                         value={recoveryNotes[req.id] || ''}
                         onChange={(e) =>
                           setRecoveryNotes((prev) => ({ ...prev, [req.id]: e.target.value }))
                         }
                         placeholder="ملاحظة التحقق (مثال: تم التحقق هاتفياً)"
-                        className="flex-1 min-w-[180px] h-9 px-2.5 rounded-lg border border-slate-300 bg-white text-xs"
+                        className="flex-1 min-w-[160px] h-9 px-2.5 rounded-lg border border-slate-300 bg-white text-xs"
                       />
                       <input
                         type="text"
@@ -1444,7 +1486,7 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
                         }
                         placeholder="كلمة مؤقتة اختيارية (أو توليد تلقائي)"
                         dir="ltr"
-                        className="w-52 h-9 px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-mono"
+                        className="w-48 h-9 px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-mono"
                       />
                       <button
                         type="button"
@@ -1454,7 +1496,7 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
                       >
                         <KeyRound className="w-3.5 h-3.5" />
                         <span>
-                          {resolving ? 'جارٍ التنفيذ...' : 'اعتماد وتوليد كلمة مرور مؤقتة'}
+                          {resolving ? 'جارٍ التحقق...' : 'تحقق واعتماد كلمة مرور مؤقتة'}
                         </span>
                       </button>
                       <button

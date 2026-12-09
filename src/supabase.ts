@@ -392,14 +392,17 @@ export async function submitPasswordRecoveryRequest(params: {
 }
 
 export async function changeOwnPassword(newPassword: string): Promise<void> {
-  const client = requireClient();
   const strength = checkStrongPassword(newPassword);
   if (!strength.isValid) {
     throw new Error(strength.errorMessage || 'كلمة المرور الجديدة لا تستوفي شروط القوة.');
   }
-  const { error } = await client.auth.updateUser({ password: newPassword });
-  if (error) throw error;
-  await client.rpc('clear_must_change_password');
+  await callAuthenticatedApi<{ changed: boolean }>('/api/account/change-password', {
+    method: 'POST',
+    body: {
+      newPassword,
+      confirmPassword: newPassword,
+    },
+  });
 }
 
 export async function changeOwnPasswordVerified(params: {
@@ -408,7 +411,6 @@ export async function changeOwnPasswordVerified(params: {
   user: User | null;
   profile: UserProfile | null;
 }): Promise<void> {
-  const client = requireClient();
   if (!params.currentPassword) {
     throw new Error('يرجى إدخال كلمة المرور الحالية للتأكيد.');
   }
@@ -420,24 +422,14 @@ export async function changeOwnPasswordVerified(params: {
     throw new Error('كلمة المرور الجديدة يجب أن تختلف عن كلمة المرور الحالية.');
   }
 
-  // Re-verify current password before allowing change
-  const identifier =
-    params.profile?.phone ||
-    params.user?.phone ||
-    params.user?.email ||
-    params.profile?.username ||
-    '';
-  if (identifier) {
-    try {
-      await signInWithPhoneOrUsernamePassword(identifier, params.currentPassword);
-    } catch {
-      throw new Error('كلمة المرور الحالية غير صحيحة.');
-    }
-  }
-
-  const { error } = await client.auth.updateUser({ password: params.newPassword });
-  if (error) throw error;
-  await client.rpc('clear_must_change_password');
+  await callAuthenticatedApi<{ changed: boolean }>('/api/account/change-password', {
+    method: 'POST',
+    body: {
+      currentPassword: params.currentPassword,
+      newPassword: params.newPassword,
+      confirmPassword: params.newPassword,
+    },
+  });
 }
 
 export async function signOutUser(): Promise<void> {
@@ -602,12 +594,16 @@ function mapRecoveryRequestRow(row: Record<string, unknown>): PasswordRecoveryRe
       ? (row.matched_user as Record<string, unknown>)
       : null;
 
+  const maskedCode = String(row.verification_code_hint || row.verification_code || 'FC-****');
   return {
     id: String(row.id),
     userId: row.user_id ? String(row.user_id) : null,
     submittedFullName: String(row.submitted_full_name || ''),
     submittedPhone: String(row.submitted_phone || ''),
-    verificationCode: String(row.verification_code || ''),
+    verificationCode: maskedCode,
+    verificationCodeHint: maskedCode,
+    failedAttempts: Number(row.failed_attempts ?? 0),
+    maxAttempts: Number(row.max_attempts ?? 5),
     identityNote: String(row.identity_note || ''),
     status,
     resolvedBy: row.resolved_by ? String(row.resolved_by) : null,
@@ -748,7 +744,7 @@ export async function fetchUserProfile(userId: string): Promise<UserProfile> {
   }
   if (!data) {
     throw new Error(
-      'لم يتم العثور على ملف صلاحيات المستخدم في جدول profiles. تأكد من تنفيذ ملف supabase_setup.sql أو supabase_admin_setup_migration.sql في Supabase SQL Editor.'
+      'تعذّر التحقق من الجلسة النشطة أو ملف المستخدم (قد تكون الجلسة قد أُنهيت من قِبل مدير النظام). يرجى تسجيل الدخول مجدداً.'
     );
   }
   return mapProfileRow(data as Record<string, unknown>);
@@ -1168,6 +1164,9 @@ async function callAuthenticatedApi<T>(
 
   const json = (await response.json().catch(() => ({}))) as Record<string, unknown>;
   if (!response.ok) {
+    if (response.status === 401 && json.code === 'SESSION_REVOKED') {
+      await client.auth.signOut().catch(() => {});
+    }
     const errMsg = typeof json.error === 'string' ? json.error : `خطأ من الخادم (${response.status})`;
     throw new Error(errMsg);
   }
@@ -1248,17 +1247,19 @@ export async function submitBootstrapAdmin(payload: {
 
 export async function updateOwnProfile(payload: {
   fullName: string;
-  phone: string;
+  phone?: string;
 }): Promise<UserProfile> {
-  const normalizedPhone = normalizeBahrainPhone(payload.phone);
+  const normalizedPhone = payload.phone ? normalizeBahrainPhone(payload.phone) : undefined;
   const res = await callAuthenticatedApi<{ user: Record<string, unknown> }>('/api/account/profile', {
     method: 'PATCH',
     body: {
       fullName: payload.fullName.trim(),
-      phone: normalizedPhone,
+      ...(normalizedPhone ? { phone: normalizedPhone } : {}),
     },
   });
-  saveRememberedUsername(normalizedPhone);
+  if (normalizedPhone) {
+    saveRememberedUsername(normalizedPhone);
+  }
   return mapProfileRow(res.user);
 }
 
@@ -1341,6 +1342,7 @@ export async function adminListRecoveryRequests(): Promise<PasswordRecoveryReque
 export async function adminResolveRecoveryRequest(payload: {
   requestId: string;
   action: 'approve' | 'reject';
+  verificationCode?: string;
   resolutionNote?: string;
   temporaryPassword?: string;
 }): Promise<{ status: string; temporaryPassword?: string; phone?: string }> {

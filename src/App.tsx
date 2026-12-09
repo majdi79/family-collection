@@ -1138,10 +1138,10 @@ export default function App() {
           {permissions.isPersonalScopeOnly && !dataLoading && (
             <div className="bg-teal-50/80 border border-teal-200 rounded-xl px-4 py-3 text-xs text-teal-900 flex flex-wrap items-center justify-between gap-2 no-print">
               <span>
-                <strong>نطاق الوصول الشخصي (عضو عائلة):</strong> يعرض هذا الحساب سجلاتك الشخصية
-                المرتبطة برقم جوالك فقط.
+                <strong>نطاق الوصول الشخصي (عضو عائلة):</strong> يعرض هذا الحساب سجلك العائلي
+                المربوط والمعتمد من قِبل مدير النظام فقط.
                 {members.length === 0 &&
-                  ' إذا لم يظهر سجلك بعد، تواصل مع مدير النظام لربط حسابك بسجلك العائلي.'}
+                  ' إذا لم يظهر سجلك بعد، تواصل مع مدير النظام لربط حسابك بسجلك العائلي المعتمد.'}
               </span>
             </div>
           )}

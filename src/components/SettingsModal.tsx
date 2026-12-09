@@ -150,6 +150,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   if (!isOpen) return null;
 
+  const canEditOwnPhone = profile?.role === 'admin';
+
   const handleProfileSave = async () => {
     setProfileError(null);
     setProfileSuccess(false);
@@ -158,7 +160,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setProfileError('يرجى إدخال الاسم الكامل (حرفين على الأقل).');
       return;
     }
-    if (!isProfilePhoneValid) {
+    if (canEditOwnPhone && !isProfilePhoneValid) {
       setProfileError('يرجى إدخال رقم جوال بحريني صحيح (8 أرقام، مثال: 33123456 أو +97333123456).');
       return;
     }
@@ -166,7 +168,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     try {
       await updateOwnProfile({
         fullName: trimmedName,
-        phone: normalizedProfilePhone,
+        ...(canEditOwnPhone ? { phone: normalizedProfilePhone } : {}),
       });
       setProfileSuccess(true);
       if (onProfileUpdated) {
@@ -376,7 +378,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             >
               <Edit3 className="w-4 h-4" />
               <span>
-                {showProfileForm ? 'إخفاء تعديل البيانات الشخصية' : 'تعديل الاسم ورقم الجوال الشخصي'}
+                {showProfileForm
+                  ? 'إخفاء تعديل البيانات الشخصية'
+                  : canEditOwnPhone
+                    ? 'تعديل الاسم ورقم الجوال الشخصي'
+                    : 'تعديل الاسم الكامل'}
               </span>
             </button>
 
@@ -390,7 +396,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 {profileSuccess && (
                   <p className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2 flex items-center gap-1.5">
                     <Check className="w-4 h-4 shrink-0" />
-                    <span>تم تحديث بياناتك الشخصية ورقم الدخول بنجاح.</span>
+                    <span>
+                      {canEditOwnPhone
+                        ? 'تم تحديث بياناتك الشخصية ورقم الدخول بنجاح.'
+                        : 'تم تحديث الاسم الكامل بنجاح.'}
+                    </span>
                   </p>
                 )}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -414,26 +424,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <input
                       type="tel"
                       value={profilePhone}
+                      disabled={!canEditOwnPhone}
                       onChange={(e) => setProfilePhone(e.target.value)}
                       placeholder="33123456"
                       dir="ltr"
-                      className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm font-mono text-left"
+                      className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white disabled:bg-slate-100 disabled:text-slate-500 text-sm font-mono text-left"
                     />
                   </div>
                 </div>
-                {normalizedProfilePhone && (
+                {!canEditOwnPhone ? (
                   <p className="text-[11px] text-slate-500">
-                    {isProfilePhoneValid ? (
-                      <span className="text-teal-700">
-                        رقم الدخول الجديد:{' '}
-                        <span className="font-mono font-semibold" dir="ltr">
-                          {normalizedProfilePhone}
-                        </span>
-                      </span>
-                    ) : (
-                      <span className="text-amber-700">يرجى إدخال 8 أرقام بحرينية صحيحة.</span>
-                    )}
+                    لحماية الحسابات وسجلات العائلة، يتم تعديل رقم الجوال من قِبل مدير النظام فقط.
                   </p>
+                ) : (
+                  normalizedProfilePhone && (
+                    <p className="text-[11px] text-slate-500">
+                      {isProfilePhoneValid ? (
+                        <span className="text-teal-700">
+                          رقم الدخول الجديد:{' '}
+                          <span className="font-mono font-semibold" dir="ltr">
+                            {normalizedProfilePhone}
+                          </span>
+                        </span>
+                      ) : (
+                        <span className="text-amber-700">يرجى إدخال 8 أرقام بحرينية صحيحة.</span>
+                      )}
+                    </p>
+                  )
                 )}
                 <button
                   type="button"

@@ -52,7 +52,14 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-
 const PROFILE_SELECT_FIELDS =
   'id, username, email, full_name, phone, role, account_status, is_active, approved_by, approved_at, status_reason, must_change_password, linked_member_id, sessions_revoked_at, created_at, updated_at';
 
-// Sliding-window server-side rate limiter (complements DB-level limits)
+const RECOVERY_SAFE_SELECT_FIELDS =
+  'id, user_id, submitted_full_name, submitted_phone, verification_code, verification_code_hint, identity_note, status, resolved_by, resolved_at, resolution_note, failed_attempts, max_attempts, expires_at, created_at';
+
+const RECOVERY_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const RECOVERY_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
+const BOOTSTRAP_LEASE_TTL_SECONDS = 120;
+
+// In-memory fallback rate limiter (used only if DB rate-limit RPC is unavailable)
 const rateLimitStore = new Map<string, number[]>();
 
 export function extractClientIp(
@@ -94,6 +101,36 @@ function checkRateLimit(bucketKey: string, maxRequests: number, windowMs: number
   return true;
 }
 
+/**
+ * Durable PostgreSQL-backed rate limiter safe across stateless Vercel serverless instances.
+ * Falls back to in-memory sliding window only if the DB RPC is not yet installed.
+ */
+async function checkDurableRateLimit(
+  adminClient: SupabaseClient | null,
+  bucketKey: string,
+  maxRequests: number,
+  windowSeconds: number
+): Promise<boolean> {
+  if (adminClient) {
+    try {
+      const { data, error } = await adminClient.rpc('check_api_rate_limit', {
+        p_bucket_key: bucketKey,
+        p_max_requests: maxRequests,
+        p_window_seconds: windowSeconds,
+      });
+      if (!error && data) {
+        const row = Array.isArray(data) ? data[0] : data;
+        if (row && typeof row === 'object' && typeof (row as Record<string, unknown>).allowed === 'boolean') {
+          return (row as Record<string, unknown>).allowed === true;
+        }
+      }
+    } catch {
+      // Fall back to in-memory limiter if patch migration is not yet applied
+    }
+  }
+  return checkRateLimit(bucketKey, maxRequests, windowSeconds * 1000);
+}
+
 function normalizeServerRole(raw: unknown): ServerUserRole {
   const val = String(raw || '').toLowerCase();
   if (val === 'admin' || val === 'supervisor' || val === 'member' || val === 'viewer') {
@@ -105,10 +142,12 @@ function normalizeServerRole(raw: unknown): ServerUserRole {
 export function getSupabaseServerConfig(): {
   url: string;
   serviceRoleKey: string;
+  anonKey: string;
 } {
   const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
   const serviceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
-  return { url, serviceRoleKey };
+  const anonKey = (process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || '').trim();
+  return { url, serviceRoleKey, anonKey };
 }
 
 export function createSupabaseAdminClient(): SupabaseClient | null {
@@ -117,6 +156,20 @@ export function createSupabaseAdminClient(): SupabaseClient | null {
     return null;
   }
   return createClient(url, serviceRoleKey, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
+    },
+  });
+}
+
+function createSupabaseAnonVerifyClient(): SupabaseClient | null {
+  const { url, anonKey } = getSupabaseServerConfig();
+  if (!url || !anonKey) {
+    return null;
+  }
+  return createClient(url, anonKey, {
     auth: {
       persistSession: false,
       autoRefreshToken: false,
@@ -221,7 +274,33 @@ function generateStrongTemporaryPassword(): string {
 }
 
 function generateVerificationCode(): string {
-  return `FC-${crypto.randomInt(1000, 10000)}`;
+  const part = (len: number) => {
+    let out = '';
+    for (let i = 0; i < len; i += 1) {
+      out += RECOVERY_CODE_ALPHABET[crypto.randomInt(0, RECOVERY_CODE_ALPHABET.length)];
+    }
+    return out;
+  };
+  return `FC-${part(4)}-${part(4)}`;
+}
+
+function normalizeVerificationCode(raw: string): string {
+  return raw.trim().toUpperCase().replace(/\s+/g, '');
+}
+
+function hashVerificationCode(rawCode: string, salt: string): string {
+  return crypto
+    .createHash('sha256')
+    .update(`${salt}:${normalizeVerificationCode(rawCode)}`)
+    .digest('hex');
+}
+
+function maskVerificationCode(rawCode: string): string {
+  const norm = normalizeVerificationCode(rawCode);
+  if (norm.length >= 4) {
+    return `FC-****-${norm.slice(-4)}`;
+  }
+  return 'FC-****';
 }
 
 function timingSafeCompare(a: string, b: string): boolean {
@@ -229,6 +308,35 @@ function timingSafeCompare(a: string, b: string): boolean {
   const bufB = Buffer.from(b, 'utf8');
   if (bufA.length !== bufB.length) return false;
   return crypto.timingSafeEqual(bufA, bufB);
+}
+
+/**
+ * Extracts the numeric `iat` claim (Unix epoch seconds) from an already
+ * server-verified Supabase JWT access token.
+ */
+function decodeJwtIssuedAt(token: string): number | null {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3 || !parts[1]) return null;
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+    const decoded = JSON.parse(Buffer.from(padded, 'base64').toString('utf8')) as Record<
+      string,
+      unknown
+    >;
+    const iat = Number(decoded.iat);
+    return Number.isFinite(iat) && iat > 0 ? Math.floor(iat) : null;
+  } catch {
+    return null;
+  }
+}
+
+function isLastAdminDbError(message?: string | null): boolean {
+  const lower = (message || '').toLowerCase();
+  return (
+    lower.includes('last_active_admin_protected') ||
+    lower.includes('last active administrator')
+  );
 }
 
 function clampAmount(raw: unknown): number {
@@ -306,14 +414,15 @@ export async function handlePhoneRegister(
   body: Record<string, unknown>,
   clientIp = 'unknown'
 ): Promise<ApiResult> {
-  if (!checkRateLimit(`register:${clientIp}`, 10, 15 * 60 * 1000)) {
+  const adminClient = createSupabaseAdminClient();
+  const allowed = await checkDurableRateLimit(adminClient, `register:ip:${clientIp}`, 10, 15 * 60);
+  if (!allowed) {
     return {
       status: 429,
       body: { error: 'تم تجاوز الحد المسموح لمحاولات التسجيل. يرجى المحاولة بعد 15 دقيقة.' },
     };
   }
 
-  const adminClient = createSupabaseAdminClient();
   if (!adminClient) {
     return {
       status: 503,
@@ -452,14 +561,15 @@ export async function handlePasswordRecoveryRequest(
   body: Record<string, unknown>,
   clientIp = 'unknown'
 ): Promise<ApiResult> {
-  if (!checkRateLimit(`recovery:${clientIp}`, 6, 15 * 60 * 1000)) {
+  const adminClient = createSupabaseAdminClient();
+  const ipAllowed = await checkDurableRateLimit(adminClient, `recovery:ip:${clientIp}`, 6, 15 * 60);
+  if (!ipAllowed) {
     return {
       status: 429,
       body: { error: 'تم إرسال عدة طلبات متكررة. يرجى المحاولة بعد قليل.' },
     };
   }
 
-  const adminClient = createSupabaseAdminClient();
   if (!adminClient) {
     return {
       status: 503,
@@ -480,6 +590,22 @@ export async function handlePasswordRecoveryRequest(
     return {
       status: 400,
       body: { error: 'يرجى إدخال رقم الجوال البحريني المسجل بشكل صحيح (+973XXXXXXXX).' },
+    };
+  }
+
+  const phoneAllowed = await checkDurableRateLimit(
+    adminClient,
+    `recovery:phone:${normalizedPhone}`,
+    3,
+    24 * 60 * 60
+  );
+  if (!phoneAllowed) {
+    return {
+      status: 429,
+      body: {
+        error:
+          'تم إرسال الحد الأقصى من طلبات الاستعادة لهذا الرقم خلال 24 ساعة. يرجى التواصل مباشرة مع مدير النظام.',
+      },
     };
   }
 
@@ -506,15 +632,26 @@ export async function handlePasswordRecoveryRequest(
     .eq('phone', normalizedPhone)
     .maybeSingle();
 
-  const verificationCode = generateVerificationCode();
+  // Generate high-entropy verification code and store ONLY its salted SHA-256 hash + masked hint
+  const rawVerificationCode = generateVerificationCode();
+  const codeSalt = crypto.randomBytes(16).toString('hex');
+  const codeHash = hashVerificationCode(rawVerificationCode, codeSalt);
+  const codeHint = maskVerificationCode(rawVerificationCode);
+  const expiresAt = new Date(Date.now() + RECOVERY_TTL_MS).toISOString();
 
   const { error: insertErr } = await adminClient.from('password_recovery_requests').insert({
     user_id: matchedProfile?.id ?? null,
     submitted_full_name: fullName,
     submitted_phone: normalizedPhone,
-    verification_code: verificationCode,
+    verification_code: codeHint,
+    verification_code_hash: codeHash,
+    verification_code_salt: codeSalt,
+    verification_code_hint: codeHint,
+    failed_attempts: 0,
+    max_attempts: 5,
     identity_note: identityNote,
     status: 'pending',
+    expires_at: expiresAt,
   });
 
   if (insertErr) {
@@ -522,7 +659,7 @@ export async function handlePasswordRecoveryRequest(
       status: 500,
       body: {
         error:
-          'تعذّر تسجيل طلب الاستعادة. تأكد من تنفيذ ملف الترحيل supabase_admin_setup_migration.sql.',
+          'تعذّر تسجيل طلب الاستعادة. تأكد من تنفيذ ملف التحديث الأمني supabase_security_patch.sql في Supabase SQL Editor.',
       },
     };
   }
@@ -531,10 +668,11 @@ export async function handlePasswordRecoveryRequest(
     status: 201,
     body: {
       submitted: true,
-      verificationCode,
+      verificationCode: rawVerificationCode,
+      expiresAt,
       phone: normalizedPhone,
       message:
-        'تم إرسال طلب استعادة كلمة المرور إلى مدير النظام. يرجى التواصل مع المدير وتزويده برمز التحقق أدناه لتأكيد هويتك واستلام كلمة مرور مؤقتة.',
+        'تم إرسال طلب استعادة كلمة المرور إلى مدير النظام (صالح لمدة ساعتين). احتفظ برمز التحقق أدناه وأبلغه لمدير النظام للتحقق من هويتك وإصدار كلمة مرور مؤقتة.',
     },
   };
 }
@@ -595,14 +733,15 @@ export async function handleBootstrapAdmin(
   body: Record<string, unknown>,
   clientIp = 'unknown'
 ): Promise<ApiResult> {
-  if (!checkRateLimit(`bootstrap:${clientIp}`, 5, 15 * 60 * 1000)) {
+  const adminClient = createSupabaseAdminClient();
+  const allowed = await checkDurableRateLimit(adminClient, `bootstrap:ip:${clientIp}`, 5, 15 * 60);
+  if (!allowed) {
     return {
       status: 429,
       body: { error: 'تم تجاوز عدد محاولات التهيئة المسموحة. يرجى الانتظار 15 دقيقة.' },
     };
   }
 
-  const adminClient = createSupabaseAdminClient();
   if (!adminClient) {
     return {
       status: 503,
@@ -659,18 +798,45 @@ export async function handleBootstrapAdmin(
     return { status: 400, body: { error: 'كلمتا المرور غير متطابقتين.' } };
   }
 
-  // Claim atomic database bootstrap lock (strictly required to prevent duplicate races)
-  const { data: lockResult, error: lockErr } = await adminClient.rpc('claim_admin_bootstrap_lock');
+  // Claim lease-based atomic database bootstrap lock (recovers safely on interrupted serverless calls)
+  const { data: lockData, error: lockErr } = await adminClient.rpc('claim_admin_bootstrap_lock', {
+    p_ttl_seconds: BOOTSTRAP_LEASE_TTL_SECONDS,
+  });
+
   if (lockErr) {
     return {
       status: 503,
       body: {
         error:
-          'يلزم تنفيذ ملف الترحيل supabase_admin_setup_migration.sql (أو supabase_setup.sql) في Supabase SQL Editor لتفعيل القفل الذري للتهيئة قبل إنشاء مدير النظام الأول.',
+          'يلزم تنفيذ ملف التحديث الأمني supabase_security_patch.sql (أو supabase_setup.sql) في Supabase SQL Editor لتفعيل القفل الذري للتهيئة قبل إنشاء مدير النظام الأول.',
       },
     };
   }
-  if (lockResult !== true) {
+
+  const lockRow = Array.isArray(lockData) ? lockData[0] : lockData;
+  const acquired =
+    typeof lockRow === 'boolean'
+      ? lockRow
+      : Boolean(lockRow && typeof lockRow === 'object' && (lockRow as Record<string, unknown>).acquired === true);
+  const lockToken =
+    lockRow && typeof lockRow === 'object' && typeof (lockRow as Record<string, unknown>).lock_token === 'string'
+      ? String((lockRow as Record<string, unknown>).lock_token)
+      : null;
+  const lockReason =
+    lockRow && typeof lockRow === 'object' && typeof (lockRow as Record<string, unknown>).reason === 'string'
+      ? String((lockRow as Record<string, unknown>).reason)
+      : '';
+
+  if (!acquired) {
+    if (lockReason === 'in_progress') {
+      return {
+        status: 409,
+        body: {
+          error:
+            'عملية تهيئة مدير النظام قيد التنفيذ حالياً من طلب آخر. في حال انقطاع الاتصال، يرجى الانتظار دقيقتين ثم المحاولة مجدداً.',
+        },
+      };
+    }
     return {
       status: 410,
       body: { error: 'تمت تهيئة مدير النظام الأول مسبقاً وتم تعطيل هذه الصفحة نهائياً.' },
@@ -678,100 +844,125 @@ export async function handleBootstrapAdmin(
   }
 
   const releaseLock = async () => {
-    await adminClient.rpc('release_admin_bootstrap_lock');
+    if (lockToken) {
+      await adminClient.rpc('release_admin_bootstrap_lock', { p_lock_token: lockToken });
+    }
   };
 
-  const authEmail = phoneToAuthEmailServer(normalizedPhone);
-  const { data: created, error: createErr } = await adminClient.auth.admin.createUser({
-    email: authEmail,
-    password,
-    email_confirm: true,
-    user_metadata: {
-      username: normalizedPhone,
-      full_name: fullName,
-      phone: normalizedPhone,
-      auth_channel: 'phone_password',
-    },
-    app_metadata: {
-      role: 'admin',
-      account_status: 'approved',
-      provisioned_by_admin: true,
-    },
-  });
+  let createdUserId: string | null = null;
+  try {
+    const authEmail = phoneToAuthEmailServer(normalizedPhone);
+    const { data: created, error: createErr } = await adminClient.auth.admin.createUser({
+      email: authEmail,
+      password,
+      email_confirm: true,
+      user_metadata: {
+        username: normalizedPhone,
+        full_name: fullName,
+        phone: normalizedPhone,
+        auth_channel: 'phone_password',
+      },
+      app_metadata: {
+        role: 'admin',
+        account_status: 'approved',
+        provisioned_by_admin: true,
+      },
+    });
 
-  if (createErr || !created?.user) {
-    await releaseLock();
-    const msg = createErr?.message?.toLowerCase() || '';
-    if (msg.includes('already') || msg.includes('registered') || msg.includes('exists')) {
-      return { status: 409, body: { error: 'رقم الجوال هذا مسجل بالفعل في النظام.' } };
+    if (createErr || !created?.user) {
+      await releaseLock();
+      const msg = createErr?.message?.toLowerCase() || '';
+      if (msg.includes('already') || msg.includes('registered') || msg.includes('exists')) {
+        return { status: 409, body: { error: 'رقم الجوال هذا مسجل بالفعل في النظام.' } };
+      }
+      return {
+        status: 400,
+        body: { error: createErr?.message || 'تعذّر إنشاء حساب المدير الأول.' },
+      };
     }
+
+    createdUserId = created.user.id;
+    const nowIso = new Date().toISOString();
+    const { data: savedProfile, error: upsertErr } = await adminClient
+      .from('profiles')
+      .upsert(
+        {
+          id: created.user.id,
+          username: normalizedPhone,
+          email: authEmail,
+          full_name: fullName,
+          phone: normalizedPhone,
+          role: 'admin',
+          account_status: 'approved',
+          is_active: true,
+          approved_at: nowIso,
+          status_reason: 'Initial administrator initialized securely',
+          must_change_password: false,
+        },
+        { onConflict: 'id' }
+      )
+      .select(PROFILE_SELECT_FIELDS)
+      .single();
+
+    if (upsertErr) {
+      await adminClient.auth.admin.deleteUser(created.user.id);
+      await releaseLock();
+      return { status: 500, body: { error: `تعذّر حفظ ملف المدير: ${upsertErr.message}` } };
+    }
+
+    if (lockToken) {
+      await adminClient.rpc('finalize_admin_bootstrap_lock', {
+        p_admin_id: created.user.id,
+        p_lock_token: lockToken,
+      });
+    }
+
+    await logAdminActivity(
+      adminClient,
+      { id: created.user.id, full_name: fullName, username: normalizedPhone, role: 'admin' },
+      'user_manage',
+      'profiles',
+      created.user.id,
+      `تهيئة أول مدير للنظام وإغلاق نقطة الإعداد الأولي: ${fullName} (${normalizedPhone})`,
+      { phone: normalizedPhone, role: 'admin', bootstrap_locked: true }
+    );
+
     return {
-      status: 400,
-      body: { error: createErr?.message || 'تعذّر إنشاء حساب المدير الأول.' },
+      status: 201,
+      body: {
+        initialized: true,
+        phone: normalizedPhone,
+        username: normalizedPhone,
+        user: savedProfile ?? {
+          id: created.user.id,
+          username: normalizedPhone,
+          email: authEmail,
+          full_name: fullName,
+          phone: normalizedPhone,
+          role: 'admin',
+          account_status: 'approved',
+          is_active: true,
+          must_change_password: false,
+        },
+        message:
+          'تمت تهيئة حساب مدير النظام الأول بنجاح وتم تعطيل صفحة الإعداد الأولي نهائياً. يمكنك تسجيل الدخول الآن.',
+      },
+    };
+  } catch (err) {
+    if (createdUserId) {
+      await adminClient.auth.admin.deleteUser(createdUserId).catch(() => {});
+    }
+    await releaseLock().catch(() => {});
+    return {
+      status: 500,
+      body: {
+        error:
+          err instanceof Error
+            ? `حدث خطأ غير متوقع أثناء تهيئة المدير: ${err.message}`
+            : 'حدث خطأ غير متوقع أثناء تهيئة المدير.',
+      },
     };
   }
-
-  const nowIso = new Date().toISOString();
-  const { data: savedProfile, error: upsertErr } = await adminClient
-    .from('profiles')
-    .upsert(
-      {
-        id: created.user.id,
-        username: normalizedPhone,
-        email: authEmail,
-        full_name: fullName,
-        phone: normalizedPhone,
-        role: 'admin',
-        account_status: 'approved',
-        is_active: true,
-        approved_at: nowIso,
-        status_reason: 'Initial administrator initialized securely',
-        must_change_password: false,
-      },
-      { onConflict: 'id' }
-    )
-    .select(PROFILE_SELECT_FIELDS)
-    .single();
-
-  if (upsertErr) {
-    await adminClient.auth.admin.deleteUser(created.user.id);
-    await releaseLock();
-    return { status: 500, body: { error: `تعذّر حفظ ملف المدير: ${upsertErr.message}` } };
-  }
-
-  await adminClient.rpc('finalize_admin_bootstrap_lock', { p_admin_id: created.user.id });
-
-  await logAdminActivity(
-    adminClient,
-    { id: created.user.id, full_name: fullName, username: normalizedPhone, role: 'admin' },
-    'user_manage',
-    'profiles',
-    created.user.id,
-    `تهيئة أول مدير للنظام وإغلاق نقطة الإعداد الأولي: ${fullName} (${normalizedPhone})`,
-    { phone: normalizedPhone, role: 'admin', bootstrap_locked: true }
-  );
-
-  return {
-    status: 201,
-    body: {
-      initialized: true,
-      phone: normalizedPhone,
-      username: normalizedPhone,
-      user: savedProfile ?? {
-        id: created.user.id,
-        username: normalizedPhone,
-        email: authEmail,
-        full_name: fullName,
-        phone: normalizedPhone,
-        role: 'admin',
-        account_status: 'approved',
-        is_active: true,
-        must_change_password: false,
-      },
-      message:
-        'تمت تهيئة حساب مدير النظام الأول بنجاح وتم تعطيل صفحة الإعداد الأولي نهائياً. يمكنك تسجيل الدخول الآن.',
-    },
-  };
 }
 
 // ============================================================================
@@ -780,8 +971,19 @@ export async function handleBootstrapAdmin(
 
 export async function authenticateRequest(
   authHeader: string | string[] | undefined,
-  allowedRoles: ServerUserRole[]
+  allowedRoles: ServerUserRole[],
+  options: { allowMustChangePassword?: boolean } = {}
 ): Promise<{ adminClient: SupabaseClient; actor: ServerProfile } | { failure: ApiResult }> {
+  const token = extractBearerToken(authHeader);
+  if (!token) {
+    return {
+      failure: {
+        status: 401,
+        body: { error: 'يلزم تسجيل الدخول للوصول إلى هذه الخدمة.' },
+      },
+    };
+  }
+
   const adminClient = createSupabaseAdminClient();
   if (!adminClient) {
     return {
@@ -791,16 +993,6 @@ export async function authenticateRequest(
           error:
             'إعدادات Supabase Server غير مكتملة. يرجى إضافة SUPABASE_URL و SUPABASE_SERVICE_ROLE_KEY في متغيرات البيئة.',
         },
-      },
-    };
-  }
-
-  const token = extractBearerToken(authHeader);
-  if (!token) {
-    return {
-      failure: {
-        status: 401,
-        body: { error: 'يلزم تسجيل الدخول للوصول إلى هذه الخدمة.' },
       },
     };
   }
@@ -835,6 +1027,27 @@ export async function authenticateRequest(
     role: normalizeServerRole((profile as Record<string, unknown>).role),
   };
 
+  // Immediate JWT revocation enforcement: reject access tokens issued before sessions_revoked_at
+  if (typedProfile.sessions_revoked_at) {
+    const revokedMs = Date.parse(typedProfile.sessions_revoked_at);
+    if (!Number.isNaN(revokedMs)) {
+      const revokedEpoch = Math.ceil(revokedMs / 1000);
+      const tokenIat = decodeJwtIssuedAt(token);
+      if (tokenIat === null || tokenIat < revokedEpoch) {
+        return {
+          failure: {
+            status: 401,
+            body: {
+              error:
+                'تم إنهاء هذه الجلسة من قِبل مدير النظام. يرجى تسجيل الدخول مجدداً للمتابعة.',
+              code: 'SESSION_REVOKED',
+            },
+          },
+        };
+      }
+    }
+  }
+
   if (typedProfile.account_status !== 'approved' || !typedProfile.is_active) {
     const statusMsg =
       typedProfile.account_status === 'pending'
@@ -853,7 +1066,7 @@ export async function authenticateRequest(
   }
 
   // Backend enforcement of mandatory password change (not just UI!)
-  if (typedProfile.must_change_password) {
+  if (typedProfile.must_change_password && !options.allowMustChangePassword) {
     return {
       failure: {
         status: 403,
@@ -878,8 +1091,167 @@ export async function authenticateRequest(
 }
 
 // ============================================================================
-// Personal Account Self-Update (Administrator & Approved Users)
+// Personal Account Self-Update & Server-Enforced Password Change
 // ============================================================================
+
+async function verifyUserCurrentPassword(
+  actor: ServerProfile,
+  currentPassword: string
+): Promise<{ ok: boolean; error?: string; serviceUnavailable?: boolean }> {
+  const verifyClient = createSupabaseAnonVerifyClient();
+  if (!verifyClient) {
+    return {
+      ok: false,
+      serviceUnavailable: true,
+      error: 'إعدادات التحقق من كلمة المرور غير مكتملة على الخادم (VITE_SUPABASE_ANON_KEY).',
+    };
+  }
+
+  const emailsToTry = Array.from(
+    new Set(
+      [
+        actor.email || '',
+        actor.phone ? phoneToAuthEmailServer(actor.phone) : '',
+        actor.username && !actor.username.startsWith('+')
+          ? identifierToAuthEmail(actor.username)
+          : '',
+      ].filter(Boolean)
+    )
+  );
+
+  for (const email of emailsToTry) {
+    const { data, error } = await verifyClient.auth.signInWithPassword({
+      email,
+      password: currentPassword,
+    });
+    if (!error && data.user?.id === actor.id) {
+      return { ok: true };
+    }
+  }
+
+  if (actor.phone && isValidBahrainPhoneServer(actor.phone)) {
+    const { data, error } = await verifyClient.auth.signInWithPassword({
+      phone: actor.phone,
+      password: currentPassword,
+    });
+    if (!error && data.user?.id === actor.id) {
+      return { ok: true };
+    }
+  }
+
+  return { ok: false, error: 'كلمة المرور الحالية غير صحيحة.' };
+}
+
+/**
+ * Server-enforced password change endpoint (/api/account/change-password).
+ * - Only clears must_change_password AFTER Supabase Auth password update succeeds on the server.
+ * - Requires and verifies currentPassword for voluntary password changes.
+ * - Prevents direct client bypass of mandatory password change.
+ */
+export async function handleChangeOwnPassword(
+  authHeader: string | string[] | undefined,
+  body: Record<string, unknown>
+): Promise<ApiResult> {
+  const auth = await authenticateRequest(
+    authHeader,
+    ['admin', 'supervisor', 'member', 'viewer'],
+    { allowMustChangePassword: true }
+  );
+  if ('failure' in auth) return auth.failure;
+
+  const allowed = await checkDurableRateLimit(
+    auth.adminClient,
+    `changepw:user:${auth.actor.id}`,
+    10,
+    15 * 60
+  );
+  if (!allowed) {
+    return {
+      status: 429,
+      body: { error: 'تم تجاوز الحد المسموح لمحاولات تغيير كلمة المرور. يرجى الانتظار قليلاً.' },
+    };
+  }
+
+  const currentPassword = typeof body.currentPassword === 'string' ? body.currentPassword : '';
+  const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
+  const confirmPassword = typeof body.confirmPassword === 'string' ? body.confirmPassword : '';
+
+  const pwdErr = validateStrongPasswordServer(newPassword);
+  if (pwdErr) {
+    return { status: 400, body: { error: pwdErr } };
+  }
+  if (confirmPassword && newPassword !== confirmPassword) {
+    return { status: 400, body: { error: 'كلمتا المرور غير متطابقتين.' } };
+  }
+
+  if (!auth.actor.must_change_password) {
+    if (!currentPassword) {
+      return { status: 400, body: { error: 'يرجى إدخال كلمة المرور الحالية للتأكيد.' } };
+    }
+    if (currentPassword === newPassword) {
+      return {
+        status: 400,
+        body: { error: 'كلمة المرور الجديدة يجب أن تختلف عن كلمة المرور الحالية.' },
+      };
+    }
+    const verified = await verifyUserCurrentPassword(auth.actor, currentPassword);
+    if (!verified.ok) {
+      return {
+        status: verified.serviceUnavailable ? 503 : 401,
+        body: { error: verified.error || 'كلمة المرور الحالية غير صحيحة.' },
+      };
+    }
+  } else if (currentPassword && currentPassword === newPassword) {
+    return {
+      status: 400,
+      body: { error: 'يجب اختيار كلمة مرور جديدة مختلفة عن كلمة المرور المؤقتة.' },
+    };
+  }
+
+  const { error: updateAuthErr } = await auth.adminClient.auth.admin.updateUserById(
+    auth.actor.id,
+    { password: newPassword }
+  );
+
+  if (updateAuthErr) {
+    return {
+      status: 400,
+      body: { error: `تعذّر تحديث كلمة المرور: ${updateAuthErr.message}` },
+    };
+  }
+
+  const { error: rpcClearErr } = await auth.adminClient.rpc('admin_clear_must_change_password', {
+    p_user_id: auth.actor.id,
+  });
+  if (rpcClearErr) {
+    await auth.adminClient
+      .from('profiles')
+      .update({ must_change_password: false })
+      .eq('id', auth.actor.id);
+  }
+
+  await logAdminActivity(
+    auth.adminClient,
+    auth.actor,
+    'user_manage',
+    'profiles',
+    auth.actor.id,
+    `تغيير كلمة المرور للحساب الشخصي: ${auth.actor.full_name || auth.actor.phone || auth.actor.username}`,
+    {
+      self_password_change: true,
+      cleared_must_change_password: Boolean(auth.actor.must_change_password),
+    }
+  );
+
+  return {
+    status: 200,
+    body: {
+      changed: true,
+      mustChangePassword: false,
+      message: 'تم تحديث كلمة المرور بنجاح.',
+    },
+  };
+}
 
 export async function handleUpdateOwnProfile(
   authHeader: string | string[] | undefined,
@@ -894,13 +1266,28 @@ export async function handleUpdateOwnProfile(
   }
 
   const rawPhoneInput = typeof body.phone === 'string' ? body.phone.trim() : '';
+  const requestedNormalizedPhone = rawPhoneInput ? normalizeBahrainPhoneServer(rawPhoneInput) : '';
+  const attemptingPhoneChange = Boolean(
+    requestedNormalizedPhone && requestedNormalizedPhone !== (auth.actor.phone || '')
+  );
+
+  // Non-admin users may ONLY self-update their display full_name (phone, role, linked_member_id,
+  // account_status, approval, and session revocation fields are strictly admin-controlled).
+  if (attemptingPhoneChange && auth.actor.role !== 'admin') {
+    return {
+      status: 403,
+      body: {
+        error: 'تعديل رقم الجوال للحسابات غير الإدارية يتم من خلال مدير النظام فقط.',
+      },
+    };
+  }
+
   let nextPhone = auth.actor.phone || '';
   let nextUsername = auth.actor.username;
   let nextEmail = auth.actor.email;
 
-  if (rawPhoneInput && rawPhoneInput !== auth.actor.phone) {
-    const normalized = normalizeBahrainPhoneServer(rawPhoneInput);
-    if (!isValidBahrainPhoneServer(normalized)) {
+  if (attemptingPhoneChange && auth.actor.role === 'admin') {
+    if (!isValidBahrainPhoneServer(requestedNormalizedPhone)) {
       return {
         status: 400,
         body: { error: 'يرجى إدخال رقم جوال بحريني صحيح (8 أرقام، مثال: 33123456 أو +97333123456).' },
@@ -909,7 +1296,7 @@ export async function handleUpdateOwnProfile(
     const { data: dup } = await auth.adminClient
       .from('profiles')
       .select('id')
-      .eq('phone', normalized)
+      .eq('phone', requestedNormalizedPhone)
       .neq('id', auth.actor.id)
       .maybeSingle();
 
@@ -917,13 +1304,13 @@ export async function handleUpdateOwnProfile(
       return { status: 409, body: { error: 'رقم الجوال هذا مستخدم بالفعل لحساب آخر.' } };
     }
 
-    nextPhone = normalized;
+    nextPhone = requestedNormalizedPhone;
     const isPhoneAliasAccount =
       !auth.actor.email || auth.actor.email.endsWith(PHONE_AUTH_EMAIL_DOMAIN);
 
     if (isPhoneAliasAccount) {
-      nextEmail = phoneToAuthEmailServer(normalized);
-      nextUsername = normalized;
+      nextEmail = phoneToAuthEmailServer(requestedNormalizedPhone);
+      nextUsername = requestedNormalizedPhone;
     }
 
     const { error: authUpdateErr } = await auth.adminClient.auth.admin.updateUserById(
@@ -954,14 +1341,18 @@ export async function handleUpdateOwnProfile(
     });
   }
 
+  const updateFields: Record<string, unknown> = {
+    full_name: fullName,
+  };
+  if (attemptingPhoneChange && auth.actor.role === 'admin') {
+    updateFields.phone = nextPhone;
+    updateFields.username = nextUsername;
+    updateFields.email = nextEmail;
+  }
+
   const { data: updated, error: updateErr } = await auth.adminClient
     .from('profiles')
-    .update({
-      full_name: fullName,
-      phone: nextPhone,
-      username: nextUsername,
-      email: nextEmail,
-    })
+    .update(updateFields)
     .eq('id', auth.actor.id)
     .select(PROFILE_SELECT_FIELDS)
     .single();
@@ -980,7 +1371,7 @@ export async function handleUpdateOwnProfile(
     'profiles',
     auth.actor.id,
     `تحديث البيانات الشخصية للحساب: ${fullName} (${nextPhone || nextUsername})`,
-    { phone: nextPhone, self_update: true }
+    { phone_changed: attemptingPhoneChange, self_update: true }
   );
 
   return { status: 200, body: { user: updated } };
@@ -1367,11 +1758,17 @@ export async function handleUpdateUser(
     .single();
 
   if (updateErr) {
+    if (isLastAdminDbError(updateErr.message)) {
+      return {
+        status: 400,
+        body: { error: 'لا يمكن تعليق أو تعطيل أو رفض أو تخفيض صلاحية آخر مدير نظام نشط.' },
+      };
+    }
     return { status: 500, body: { error: `تعذّر تحديث بيانات المستخدم: ${updateErr.message}` } };
   }
 
-  // Automatically revoke active sessions when account is suspended, deactivated, or rejected
-  if (!nextActive && target.is_active) {
+  // Automatically revoke active sessions when account is deactivated/suspended/rejected OR password is reset
+  if ((!nextActive && target.is_active) || Boolean(effectiveNewPassword)) {
     await auth.adminClient.rpc('admin_revoke_user_sessions', { p_target_user_id: userId });
   }
 
@@ -1497,6 +1894,9 @@ export async function handleDeleteUser(
 
   const { error: delErr } = await auth.adminClient.auth.admin.deleteUser(userId);
   if (delErr) {
+    if (isLastAdminDbError(delErr.message)) {
+      return { status: 400, body: { error: 'لا يمكن حذف آخر مدير نظام معتمد.' } };
+    }
     return { status: 500, body: { error: `تعذّر حذف المستخدم: ${delErr.message}` } };
   }
 
@@ -1523,9 +1923,16 @@ export async function handleListRecoveryRequests(
   const auth = await authenticateRequest(authHeader, ['admin']);
   if ('failure' in auth) return auth.failure;
 
+  // Mark any newly expired pending requests before listing
+  await auth.adminClient
+    .from('password_recovery_requests')
+    .update({ status: 'expired' })
+    .eq('status', 'pending')
+    .lte('expires_at', new Date().toISOString());
+
   const { data: requests, error } = await auth.adminClient
     .from('password_recovery_requests')
-    .select('*')
+    .select(RECOVERY_SAFE_SELECT_FIELDS)
     .order('created_at', { ascending: false })
     .limit(50);
 
@@ -1561,8 +1968,11 @@ export async function handleListRecoveryRequests(
 
   const enriched = (requests ?? []).map((r) => {
     const matched = r.user_id ? profileMap.get(String(r.user_id)) || null : null;
+    const maskedHint = String(r.verification_code_hint || r.verification_code || 'FC-****');
     return {
       ...r,
+      verification_code: maskedHint,
+      verification_code_hint: maskedHint,
       matched_user: matched,
     };
   });
@@ -1581,9 +1991,24 @@ export async function handleResolveRecoveryRequest(
   const action = body.action === 'approve' || body.action === 'reject' ? body.action : '';
   const resolutionNote = sanitizeText(body.resolutionNote, 240);
   const customPassword = typeof body.temporaryPassword === 'string' ? body.temporaryPassword : '';
+  const providedCode =
+    typeof body.verificationCode === 'string' ? normalizeVerificationCode(body.verificationCode) : '';
 
   if (!UUID_RE.test(requestId) || !action) {
     return { status: 400, body: { error: 'معرّف الطلب أو الإجراء غير صالح.' } };
+  }
+
+  const allowed = await checkDurableRateLimit(
+    auth.adminClient,
+    `recovery-resolve:${requestId}`,
+    10,
+    15 * 60
+  );
+  if (!allowed) {
+    return {
+      status: 429,
+      body: { error: 'تم تجاوز الحد المسموح لمحاولات التحقق من هذا الطلب. يرجى المحاولة لاحقاً.' },
+    };
   }
 
   const { data: reqRow, error: loadErr } = await auth.adminClient
@@ -1600,6 +2025,20 @@ export async function handleResolveRecoveryRequest(
   }
 
   const nowIso = new Date().toISOString();
+  const maskedHint = String(reqRow.verification_code_hint || 'FC-****');
+
+  // Enforce verification code expiration strictly on the server
+  const expiresMs = Date.parse(String(reqRow.expires_at || ''));
+  if (!Number.isNaN(expiresMs) && expiresMs <= Date.now()) {
+    await auth.adminClient
+      .from('password_recovery_requests')
+      .update({ status: 'expired' })
+      .eq('id', requestId);
+    return {
+      status: 410,
+      body: { error: 'انتهت صلاحية رمز التحقق لهذا الطلب. يرجى الطلب من المستخدم تقديم طلب جديد.' },
+    };
+  }
 
   if (action === 'reject') {
     await auth.adminClient
@@ -1619,10 +2058,77 @@ export async function handleResolveRecoveryRequest(
       'password_recovery_requests',
       requestId,
       `رفض طلب استعادة كلمة المرور للرقم ${reqRow.submitted_phone}`,
-      { phone: reqRow.submitted_phone, verification_code: reqRow.verification_code }
+      { phone: reqRow.submitted_phone, verification_code_hint: maskedHint }
     );
 
     return { status: 200, body: { resolved: true, status: 'rejected' } };
+  }
+
+  // Enforce failed-attempt lockout & constant-time salted hash verification before approving
+  const failedAttempts = Number(reqRow.failed_attempts ?? 0);
+  const maxAttempts = Math.max(1, Number(reqRow.max_attempts ?? 5));
+  if (failedAttempts >= maxAttempts) {
+    await auth.adminClient
+      .from('password_recovery_requests')
+      .update({
+        status: 'rejected',
+        resolved_by: auth.actor.id,
+        resolved_at: nowIso,
+        resolution_note: 'تم قفل الطلب تلقائياً بعد تجاوز الحد الأقصى لمحاولات رمز التحقق الخاطئة',
+      })
+      .eq('id', requestId);
+    return {
+      status: 429,
+      body: { error: 'تم قفل هذا الطلب بعد تجاوز الحد الأقصى لمحاولات التحقق الخاطئة.' },
+    };
+  }
+
+  if (!providedCode) {
+    return {
+      status: 400,
+      body: { error: 'يرجى إدخال رمز التحقق الذي أبلغك به صاحب الطلب قبل اعتماد إعادة التعيين.' },
+    };
+  }
+
+  const storedHash =
+    typeof reqRow.verification_code_hash === 'string' ? reqRow.verification_code_hash : '';
+  const storedSalt =
+    typeof reqRow.verification_code_salt === 'string' ? reqRow.verification_code_salt : '';
+
+  let codeMatches = false;
+  if (storedHash && storedSalt) {
+    const computedHash = hashVerificationCode(providedCode, storedSalt);
+    codeMatches = timingSafeCompare(storedHash, computedHash);
+  } else if (typeof reqRow.verification_code === 'string' && !reqRow.verification_code.includes('*')) {
+    codeMatches = timingSafeCompare(normalizeVerificationCode(reqRow.verification_code), providedCode);
+  }
+
+  if (!codeMatches) {
+    const nextFailed = failedAttempts + 1;
+    const lockedOut = nextFailed >= maxAttempts;
+    await auth.adminClient
+      .from('password_recovery_requests')
+      .update({
+        failed_attempts: nextFailed,
+        ...(lockedOut
+          ? {
+              status: 'rejected',
+              resolved_by: auth.actor.id,
+              resolved_at: nowIso,
+              resolution_note: 'تم رفض الطلب تلقائياً بعد استنفاد محاولات رمز التحقق',
+            }
+          : {}),
+      })
+      .eq('id', requestId);
+
+    return {
+      status: lockedOut ? 429 : 400,
+      body: {
+        error: lockedOut
+          ? 'رمز التحقق غير صحيح وتم قفل الطلب لاستنفاد جميع المحاولات المسموحة.'
+          : `رمز التحقق غير صحيح. المحاولات المتبقية: ${maxAttempts - nextFailed}.`,
+      },
+    };
   }
 
   let targetUserId = reqRow.user_id ? String(reqRow.user_id) : '';
@@ -1666,7 +2172,7 @@ export async function handleResolveRecoveryRequest(
     .update({ must_change_password: true })
     .eq('id', targetUserId);
 
-  // Revoke any old sessions so only the new temporary password can log in
+  // Revoke any old sessions so previously issued JWTs are immediately invalidated
   await auth.adminClient.rpc('admin_revoke_user_sessions', { p_target_user_id: targetUserId });
 
   await auth.adminClient
@@ -1676,7 +2182,7 @@ export async function handleResolveRecoveryRequest(
       status: 'completed',
       resolved_by: auth.actor.id,
       resolved_at: nowIso,
-      resolution_note: resolutionNote || 'تم التحقق من هوية العضو وتعيين كلمة مرور مؤقتة',
+      resolution_note: resolutionNote || 'تم التحقق من رمز الهوية وتعيين كلمة مرور مؤقتة',
     })
     .eq('id', requestId);
 
@@ -1686,11 +2192,11 @@ export async function handleResolveRecoveryRequest(
     'user_manage',
     'password_recovery_requests',
     requestId,
-    `اعتماد استعادة كلمة المرور بعد التحقق من الهوية للرقم ${reqRow.submitted_phone}`,
+    `اعتماد استعادة كلمة المرور بعد التحقق من الرمز للرقم ${reqRow.submitted_phone}`,
     {
       target_user_id: targetUserId,
       phone: reqRow.submitted_phone,
-      verification_code: reqRow.verification_code,
+      verification_code_hint: maskedHint,
     }
   );
 

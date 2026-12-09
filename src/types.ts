@@ -34,6 +34,9 @@ export interface PasswordRecoveryRequest {
   submittedFullName: string;
   submittedPhone: string;
   verificationCode: string;
+  verificationCodeHint?: string;
+  failedAttempts?: number;
+  maxAttempts?: number;
   identityNote: string;
   status: 'pending' | 'completed' | 'rejected' | 'expired';
   resolvedBy?: string | null;

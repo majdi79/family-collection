@@ -9,6 +9,7 @@ import {
   handleBackupExport,
   handleBackupRestore,
   handleBootstrapAdmin,
+  handleChangeOwnPassword,
   handleCreateUser,
   handleDeleteUser,
   handleGetBootstrapStatus,
@@ -78,6 +79,13 @@ async function startServer() {
     res.status(result.status).json(result.body);
   });
 
+  app.post('/api/account/change-password', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const result = await handleChangeOwnPassword(req.headers.authorization, body);
+    res.status(result.status).json(result.body);
+  });
+
   app.get('/api/admin/users', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const result = await handleListUsers(req.headers.authorization);
@@ -143,6 +151,17 @@ async function startServer() {
     const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
     const result = await handleMigrateLocalData(req.headers.authorization, body);
     res.status(result.status).json(result.body);
+  });
+
+  // Prevent any unmatched /api/* methods/paths or /lib/* server modules from falling through to Vite/static files
+  app.use('/api', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(405).json({ error: 'Method or API endpoint not allowed.' });
+  });
+
+  app.use('/lib', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(404).json({ error: 'Not found.' });
   });
 
   if (!isProduction) {

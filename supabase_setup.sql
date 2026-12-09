@@ -48,21 +48,45 @@ ALTER TABLE public.profiles
 ALTER TABLE public.profiles
   ADD COLUMN IF NOT EXISTS sessions_revoked_at TIMESTAMPTZ;
 
--- 1.1b Atomic One-Time Administrator Bootstrap State Table
+-- 1.1b Atomic One-Time Administrator Bootstrap State Table (with lease TTL for resilience)
 CREATE TABLE IF NOT EXISTS public.system_bootstrap_state (
   id TEXT PRIMARY KEY DEFAULT 'main' CHECK (id = 'main'),
   initialized BOOLEAN NOT NULL DEFAULT FALSE,
   initialized_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
   initialized_at TIMESTAMPTZ,
+  lock_status TEXT NOT NULL DEFAULT 'open'
+    CHECK (lock_status IN ('open', 'in_progress', 'completed')),
+  lock_token UUID,
+  lock_claimed_at TIMESTAMPTZ,
+  lock_expires_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-INSERT INTO public.system_bootstrap_state (id, initialized)
-VALUES ('main', FALSE)
+ALTER TABLE public.system_bootstrap_state
+  ADD COLUMN IF NOT EXISTS lock_status TEXT NOT NULL DEFAULT 'open';
+ALTER TABLE public.system_bootstrap_state
+  ADD COLUMN IF NOT EXISTS lock_token UUID;
+ALTER TABLE public.system_bootstrap_state
+  ADD COLUMN IF NOT EXISTS lock_claimed_at TIMESTAMPTZ;
+ALTER TABLE public.system_bootstrap_state
+  ADD COLUMN IF NOT EXISTS lock_expires_at TIMESTAMPTZ;
+
+INSERT INTO public.system_bootstrap_state (id, initialized, lock_status)
+VALUES ('main', FALSE, 'open')
 ON CONFLICT (id) DO NOTHING;
 
 ALTER TABLE public.system_bootstrap_state ENABLE ROW LEVEL SECURITY;
+
+-- 1.1c Durable Serverless Rate Limiting Table (service_role ONLY)
+CREATE TABLE IF NOT EXISTS public.api_rate_limits (
+  bucket_key TEXT PRIMARY KEY,
+  window_started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  request_count INTEGER NOT NULL DEFAULT 1 CHECK (request_count >= 0),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE public.api_rate_limits ENABLE ROW LEVEL SECURITY;
 
 -- 1.2 Shared Fund Settings (singleton row id = 'main', currency fixed to 'د.ب')
 CREATE TABLE IF NOT EXISTS public.fund_settings (
@@ -157,20 +181,25 @@ CREATE TABLE IF NOT EXISTS public.activity_logs (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- 1.7 Administrator-Managed Password Recovery Requests (zero SMS cost, no plaintext passwords)
+-- 1.7 Administrator-Managed Password Recovery Requests (zero SMS cost, salted hash codes, no plaintext)
 CREATE TABLE IF NOT EXISTS public.password_recovery_requests (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id UUID REFERENCES public.profiles(id) ON DELETE CASCADE,
   submitted_full_name TEXT NOT NULL CHECK (char_length(trim(submitted_full_name)) BETWEEN 1 AND 80),
   submitted_phone TEXT NOT NULL CHECK (submitted_phone ~ '^\+973[1-9][0-9]{7}$'),
-  verification_code TEXT NOT NULL CHECK (char_length(verification_code) BETWEEN 4 AND 16),
+  verification_code TEXT NOT NULL CHECK (char_length(verification_code) BETWEEN 4 AND 24),
+  verification_code_hash TEXT,
+  verification_code_salt TEXT,
+  verification_code_hint TEXT NOT NULL DEFAULT '',
+  failed_attempts INTEGER NOT NULL DEFAULT 0 CHECK (failed_attempts >= 0),
+  max_attempts INTEGER NOT NULL DEFAULT 5 CHECK (max_attempts BETWEEN 1 AND 20),
   identity_note TEXT NOT NULL DEFAULT '' CHECK (char_length(identity_note) <= 240),
   status TEXT NOT NULL DEFAULT 'pending'
     CHECK (status IN ('pending', 'completed', 'rejected', 'expired')),
   resolved_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
   resolved_at TIMESTAMPTZ,
   resolution_note TEXT NOT NULL DEFAULT '' CHECK (char_length(resolution_note) <= 240),
-  expires_at TIMESTAMPTZ NOT NULL DEFAULT (NOW() + INTERVAL '24 hours'),
+  expires_at TIMESTAMPTZ NOT NULL DEFAULT (NOW() + INTERVAL '2 hours'),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -207,6 +236,7 @@ CREATE INDEX IF NOT EXISTS idx_password_recovery_phone
 CREATE OR REPLACE FUNCTION public.set_updated_at()
 RETURNS TRIGGER
 LANGUAGE plpgsql
+SET search_path = public
 AS $$
 BEGIN
   NEW.updated_at := NOW();
@@ -234,11 +264,12 @@ CREATE TRIGGER trg_monthly_payments_updated_at
   BEFORE UPDATE ON public.monthly_payments
   FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
 
--- 3.2 SECURITY DEFINER RBAC, Approval, Password-Change & Bootstrap helpers
+-- 3.2 SECURITY DEFINER RBAC, Approval, JWT Revocation, Password-Change & Bootstrap helpers
 CREATE OR REPLACE FUNCTION public.normalize_bahrain_digits(p_phone TEXT)
 RETURNS TEXT
 LANGUAGE sql
 IMMUTABLE
+SET search_path = public
 AS $$
   SELECT CASE
     WHEN p_phone IS NULL OR trim(p_phone) = '' THEN ''
@@ -252,7 +283,33 @@ AS $$
   END;
 $$;
 
--- Requires account_status = 'approved', is_active = TRUE, AND must_change_password = FALSE.
+CREATE OR REPLACE FUNCTION public.is_jwt_session_valid(p_revoked_at TIMESTAMPTZ)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+STABLE
+SET search_path = public
+AS $$
+DECLARE
+  v_iat_text TEXT;
+  v_iat BIGINT;
+  v_revoked_epoch BIGINT;
+BEGIN
+  IF p_revoked_at IS NULL THEN
+    RETURN TRUE;
+  END IF;
+
+  v_iat_text := NULLIF(trim(COALESCE(auth.jwt() ->> 'iat', '')), '');
+  IF v_iat_text IS NULL OR v_iat_text !~ '^[0-9]+$' THEN
+    RETURN FALSE;
+  END IF;
+
+  v_iat := v_iat_text::BIGINT;
+  v_revoked_epoch := CEIL(EXTRACT(EPOCH FROM p_revoked_at))::BIGINT;
+  RETURN v_iat >= v_revoked_epoch;
+END;
+$$;
+
+-- Requires account_status = 'approved', is_active = TRUE, must_change_password = FALSE, AND non-revoked JWT.
 CREATE OR REPLACE FUNCTION public.current_user_role()
 RETURNS TEXT
 LANGUAGE sql
@@ -266,6 +323,7 @@ AS $$
     AND p.is_active = TRUE
     AND p.account_status = 'approved'
     AND p.must_change_password = FALSE
+    AND public.is_jwt_session_valid(p.sessions_revoked_at)
   LIMIT 1;
 $$;
 
@@ -283,6 +341,7 @@ AS $$
       AND p.is_active = TRUE
       AND p.account_status = 'approved'
       AND p.must_change_password = FALSE
+      AND public.is_jwt_session_valid(p.sessions_revoked_at)
   );
 $$;
 
@@ -306,6 +365,7 @@ AS $$
   SELECT p.account_status
   FROM public.profiles p
   WHERE p.id = auth.uid()
+    AND public.is_jwt_session_valid(p.sessions_revoked_at)
   LIMIT 1;
 $$;
 
@@ -319,6 +379,7 @@ AS $$
   SELECT COALESCE(public.current_user_role() = ANY(allowed_roles), FALSE);
 $$;
 
+-- Member role access is strictly limited to administrator-verified linked_member_id
 CREATE OR REPLACE FUNCTION public.can_access_family_member(p_member_id UUID, p_member_phone TEXT)
 RETURNS BOOLEAN
 LANGUAGE sql
@@ -333,22 +394,19 @@ AS $$
       AND p.is_active = TRUE
       AND p.account_status = 'approved'
       AND p.must_change_password = FALSE
+      AND public.is_jwt_session_valid(p.sessions_revoked_at)
       AND (
         p.role IN ('admin', 'supervisor', 'viewer')
         OR (
           p.role = 'member'
-          AND (
-            p.linked_member_id = p_member_id
-            OR (
-              public.normalize_bahrain_digits(p.phone) <> ''
-              AND public.normalize_bahrain_digits(p.phone) = public.normalize_bahrain_digits(p_member_phone)
-            )
-          )
+          AND p.linked_member_id IS NOT NULL
+          AND p.linked_member_id = p_member_id
         )
       )
   );
 $$;
 
+-- Block direct client call to clear_must_change_password()
 CREATE OR REPLACE FUNCTION public.clear_must_change_password()
 RETURNS VOID
 LANGUAGE plpgsql
@@ -356,92 +414,150 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 BEGIN
-  IF auth.uid() IS NULL THEN
-    RAISE EXCEPTION 'Authentication required';
-  END IF;
-
-  UPDATE public.profiles
-  SET must_change_password = FALSE
-  WHERE id = auth.uid();
+  RAISE EXCEPTION 'Direct bypass of mandatory password change is prohibited. Use /api/account/change-password.'
+    USING ERRCODE = 'insufficient_privilege';
 END;
 $$;
 
--- Atomic server-side bootstrap lock & session revocation (service_role ONLY)
-CREATE OR REPLACE FUNCTION public.claim_admin_bootstrap_lock()
+CREATE OR REPLACE FUNCTION public.admin_clear_must_change_password(p_user_id UUID)
+RETURNS VOID
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  UPDATE public.profiles
+  SET must_change_password = FALSE,
+      updated_at = NOW()
+  WHERE id = p_user_id;
+END;
+$$;
+
+-- Lease-based atomic server-side bootstrap lock & session revocation (service_role ONLY)
+DROP FUNCTION IF EXISTS public.claim_admin_bootstrap_lock();
+DROP FUNCTION IF EXISTS public.claim_admin_bootstrap_lock(INTEGER);
+DROP FUNCTION IF EXISTS public.finalize_admin_bootstrap_lock(UUID);
+DROP FUNCTION IF EXISTS public.finalize_admin_bootstrap_lock(UUID, UUID);
+DROP FUNCTION IF EXISTS public.release_admin_bootstrap_lock();
+DROP FUNCTION IF EXISTS public.release_admin_bootstrap_lock(UUID);
+
+CREATE OR REPLACE FUNCTION public.claim_admin_bootstrap_lock(p_ttl_seconds INTEGER DEFAULT 120)
+RETURNS TABLE (
+  acquired BOOLEAN,
+  lock_token UUID,
+  reason TEXT
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_row public.system_bootstrap_state%ROWTYPE;
+  v_token UUID;
+  v_ttl INTEGER;
+BEGIN
+  v_ttl := GREATEST(30, LEAST(300, COALESCE(p_ttl_seconds, 120)));
+
+  INSERT INTO public.system_bootstrap_state (id, initialized, lock_status)
+  VALUES ('main', FALSE, 'open')
+  ON CONFLICT (id) DO NOTHING;
+
+  SELECT *
+  INTO v_row
+  FROM public.system_bootstrap_state
+  WHERE id = 'main'
+  FOR UPDATE;
+
+  IF v_row.initialized = TRUE OR v_row.lock_status = 'completed' OR EXISTS (
+    SELECT 1 FROM public.profiles
+    WHERE role = 'admin' AND account_status = 'approved' AND is_active = TRUE
+  ) THEN
+    UPDATE public.system_bootstrap_state
+    SET initialized = TRUE,
+        lock_status = 'completed',
+        initialized_at = COALESCE(initialized_at, NOW()),
+        lock_token = NULL,
+        lock_claimed_at = NULL,
+        lock_expires_at = NULL,
+        updated_at = NOW()
+    WHERE id = 'main';
+    RETURN QUERY SELECT FALSE, NULL::UUID, 'already_initialized'::TEXT;
+    RETURN;
+  END IF;
+
+  IF v_row.lock_status = 'in_progress'
+     AND v_row.lock_expires_at IS NOT NULL
+     AND v_row.lock_expires_at > NOW() THEN
+    RETURN QUERY SELECT FALSE, NULL::UUID, 'in_progress'::TEXT;
+    RETURN;
+  END IF;
+
+  v_token := gen_random_uuid();
+  UPDATE public.system_bootstrap_state
+  SET initialized = FALSE,
+      lock_status = 'in_progress',
+      lock_token = v_token,
+      lock_claimed_at = NOW(),
+      lock_expires_at = NOW() + make_interval(secs => v_ttl),
+      updated_at = NOW()
+  WHERE id = 'main';
+
+  RETURN QUERY SELECT TRUE, v_token, 'acquired'::TEXT;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.finalize_admin_bootstrap_lock(p_admin_id UUID, p_lock_token UUID)
 RETURNS BOOLEAN
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public
 AS $$
 DECLARE
-  v_row_count INTEGER := 0;
-BEGIN
-  INSERT INTO public.system_bootstrap_state (id, initialized)
-  VALUES ('main', FALSE)
-  ON CONFLICT (id) DO NOTHING;
-
-  PERFORM 1 FROM public.system_bootstrap_state WHERE id = 'main' FOR UPDATE;
-
-  IF EXISTS (
-    SELECT 1 FROM public.system_bootstrap_state
-    WHERE id = 'main' AND initialized = TRUE
-  ) THEN
-    RETURN FALSE;
-  END IF;
-
-  IF EXISTS (
-    SELECT 1 FROM public.profiles
-    WHERE role = 'admin' AND account_status = 'approved' AND is_active = TRUE
-  ) THEN
-    UPDATE public.system_bootstrap_state
-    SET initialized = TRUE, initialized_at = COALESCE(initialized_at, NOW()), updated_at = NOW()
-    WHERE id = 'main';
-    RETURN FALSE;
-  END IF;
-
-  UPDATE public.system_bootstrap_state
-  SET initialized = TRUE, initialized_at = NOW(), updated_at = NOW()
-  WHERE id = 'main' AND initialized = FALSE;
-
-  GET DIAGNOSTICS v_row_count = ROW_COUNT;
-  RETURN v_row_count = 1;
-END;
-$$;
-
-CREATE OR REPLACE FUNCTION public.finalize_admin_bootstrap_lock(p_admin_id UUID)
-RETURNS VOID
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = public
-AS $$
+  v_updated INTEGER := 0;
 BEGIN
   UPDATE public.system_bootstrap_state
   SET initialized = TRUE,
+      lock_status = 'completed',
       initialized_by = p_admin_id,
       initialized_at = COALESCE(initialized_at, NOW()),
+      lock_token = NULL,
+      lock_claimed_at = NULL,
+      lock_expires_at = NULL,
       updated_at = NOW()
-  WHERE id = 'main';
+  WHERE id = 'main'
+    AND initialized = FALSE
+    AND lock_status = 'in_progress'
+    AND lock_token = p_lock_token;
+
+  GET DIAGNOSTICS v_updated = ROW_COUNT;
+  RETURN v_updated = 1;
 END;
 $$;
 
-CREATE OR REPLACE FUNCTION public.release_admin_bootstrap_lock()
+CREATE OR REPLACE FUNCTION public.release_admin_bootstrap_lock(p_lock_token UUID)
 RETURNS VOID
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public
 AS $$
 BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM public.profiles
-    WHERE role = 'admin' AND account_status = 'approved' AND is_active = TRUE
-  ) THEN
-    UPDATE public.system_bootstrap_state
-    SET initialized = FALSE,
-        initialized_by = NULL,
-        initialized_at = NULL,
-        updated_at = NOW()
-    WHERE id = 'main';
-  END IF;
+  UPDATE public.system_bootstrap_state
+  SET initialized = FALSE,
+      lock_status = 'open',
+      initialized_by = NULL,
+      initialized_at = NULL,
+      lock_token = NULL,
+      lock_claimed_at = NULL,
+      lock_expires_at = NULL,
+      updated_at = NOW()
+  WHERE id = 'main'
+    AND initialized = FALSE
+    AND lock_status = 'in_progress'
+    AND lock_token = p_lock_token
+    AND NOT EXISTS (
+      SELECT 1 FROM public.profiles
+      WHERE role = 'admin' AND account_status = 'approved' AND is_active = TRUE
+    );
 END;
 $$;
 
@@ -459,30 +575,241 @@ BEGIN
   GET DIAGNOSTICS v_deleted_sessions = ROW_COUNT;
 
   UPDATE public.profiles
-  SET sessions_revoked_at = NOW()
+  SET sessions_revoked_at = NOW(),
+      updated_at = NOW()
   WHERE id = p_target_user_id;
 
   RETURN v_deleted_sessions;
 END;
 $$;
 
-GRANT EXECUTE ON FUNCTION public.normalize_bahrain_digits(TEXT) TO authenticated;
-GRANT EXECUTE ON FUNCTION public.current_user_role() TO authenticated;
-GRANT EXECUTE ON FUNCTION public.is_active_user() TO authenticated;
-GRANT EXECUTE ON FUNCTION public.is_approved_user() TO authenticated;
-GRANT EXECUTE ON FUNCTION public.current_user_account_status() TO authenticated;
-GRANT EXECUTE ON FUNCTION public.has_any_role(TEXT[]) TO authenticated;
-GRANT EXECUTE ON FUNCTION public.can_access_family_member(UUID, TEXT) TO authenticated;
-GRANT EXECUTE ON FUNCTION public.clear_must_change_password() TO authenticated;
+CREATE OR REPLACE FUNCTION public.check_api_rate_limit(
+  p_bucket_key TEXT,
+  p_max_requests INTEGER,
+  p_window_seconds INTEGER
+)
+RETURNS TABLE (
+  allowed BOOLEAN,
+  remaining INTEGER,
+  retry_after_seconds INTEGER
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_now TIMESTAMPTZ := NOW();
+  v_window INTERVAL := make_interval(secs => GREATEST(1, p_window_seconds));
+  v_row public.api_rate_limits%ROWTYPE;
+  v_retry INTEGER := 0;
+BEGIN
+  DELETE FROM public.api_rate_limits
+  WHERE updated_at < v_now - INTERVAL '24 hours';
 
-REVOKE ALL ON FUNCTION public.claim_admin_bootstrap_lock() FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION public.finalize_admin_bootstrap_lock(UUID) FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION public.release_admin_bootstrap_lock() FROM PUBLIC, anon, authenticated;
+  INSERT INTO public.api_rate_limits (bucket_key, window_started_at, request_count, updated_at)
+  VALUES (p_bucket_key, v_now, 1, v_now)
+  ON CONFLICT (bucket_key) DO UPDATE
+  SET window_started_at = CASE
+        WHEN public.api_rate_limits.window_started_at + v_window <= v_now THEN v_now
+        ELSE public.api_rate_limits.window_started_at
+      END,
+      request_count = CASE
+        WHEN public.api_rate_limits.window_started_at + v_window <= v_now THEN 1
+        ELSE public.api_rate_limits.request_count + 1
+      END,
+      updated_at = v_now
+  RETURNING * INTO v_row;
+
+  IF v_row.request_count > p_max_requests THEN
+    v_retry := GREATEST(
+      1,
+      CEIL(EXTRACT(EPOCH FROM ((v_row.window_started_at + v_window) - v_now)))::INTEGER
+    );
+    RETURN QUERY SELECT FALSE, 0, v_retry;
+    RETURN;
+  END IF;
+
+  RETURN QUERY SELECT TRUE, GREATEST(0, p_max_requests - v_row.request_count), 0;
+END;
+$$;
+
+-- Column-level self-update guard & last-active-admin protection triggers on public.profiles
+CREATE OR REPLACE FUNCTION public.enforce_profile_update_guard()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_jwt_role TEXT := COALESCE(current_setting('request.jwt.claim.role', TRUE), '');
+BEGIN
+  IF v_jwt_role = 'service_role' OR current_user IN ('postgres', 'supabase_admin', 'service_role') THEN
+    RETURN NEW;
+  END IF;
+
+  IF OLD.id IS DISTINCT FROM auth.uid() THEN
+    RAISE EXCEPTION 'Unauthorized profile modification'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+
+  IF NEW.id IS DISTINCT FROM OLD.id
+     OR NEW.username IS DISTINCT FROM OLD.username
+     OR NEW.email IS DISTINCT FROM OLD.email
+     OR NEW.phone IS DISTINCT FROM OLD.phone
+     OR NEW.role IS DISTINCT FROM OLD.role
+     OR NEW.account_status IS DISTINCT FROM OLD.account_status
+     OR NEW.is_active IS DISTINCT FROM OLD.is_active
+     OR NEW.approved_by IS DISTINCT FROM OLD.approved_by
+     OR NEW.approved_at IS DISTINCT FROM OLD.approved_at
+     OR NEW.status_reason IS DISTINCT FROM OLD.status_reason
+     OR NEW.must_change_password IS DISTINCT FROM OLD.must_change_password
+     OR NEW.linked_member_id IS DISTINCT FROM OLD.linked_member_id
+     OR NEW.sessions_revoked_at IS DISTINCT FROM OLD.sessions_revoked_at
+     OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+    RAISE EXCEPTION 'Unauthorized modification of protected profile fields'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+
+  IF char_length(trim(COALESCE(NEW.full_name, ''))) < 2
+     OR char_length(NEW.full_name) > 80 THEN
+    RAISE EXCEPTION 'Invalid full_name length'
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_profiles_enforce_update_guard ON public.profiles;
+CREATE TRIGGER trg_profiles_enforce_update_guard
+  BEFORE UPDATE ON public.profiles
+  FOR EACH ROW EXECUTE FUNCTION public.enforce_profile_update_guard();
+
+CREATE OR REPLACE FUNCTION public.protect_last_active_admin()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_is_removing_admin BOOLEAN := FALSE;
+  v_remaining_admins INTEGER := 0;
+BEGIN
+  IF OLD.role = 'admin'
+     AND OLD.account_status = 'approved'
+     AND OLD.is_active = TRUE THEN
+    IF TG_OP = 'DELETE' THEN
+      v_is_removing_admin := TRUE;
+    ELSIF NEW.role <> 'admin'
+       OR NEW.account_status <> 'approved'
+       OR NEW.is_active = FALSE THEN
+      v_is_removing_admin := TRUE;
+    END IF;
+  END IF;
+
+  IF v_is_removing_admin THEN
+    PERFORM id
+    FROM public.profiles
+    WHERE role = 'admin'
+      AND account_status = 'approved'
+      AND is_active = TRUE
+    ORDER BY id
+    FOR UPDATE;
+
+    SELECT COUNT(*)
+    INTO v_remaining_admins
+    FROM public.profiles
+    WHERE role = 'admin'
+      AND account_status = 'approved'
+      AND is_active = TRUE
+      AND id <> OLD.id;
+
+    IF v_remaining_admins < 1 THEN
+      RAISE EXCEPTION 'LAST_ACTIVE_ADMIN_PROTECTED: Cannot delete, demote, suspend, or deactivate the last active administrator'
+        USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+
+  IF TG_OP = 'DELETE' THEN
+    RETURN OLD;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_profiles_protect_last_active_admin ON public.profiles;
+CREATE TRIGGER trg_profiles_protect_last_active_admin
+  BEFORE UPDATE OR DELETE ON public.profiles
+  FOR EACH ROW EXECUTE FUNCTION public.protect_last_active_admin();
+
+-- Least-privilege table & function grants
+REVOKE ALL ON TABLE public.profiles FROM anon;
+REVOKE ALL ON TABLE public.system_bootstrap_state FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.api_rate_limits FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.fund_settings FROM anon;
+REVOKE ALL ON TABLE public.family_members FROM anon;
+REVOKE ALL ON TABLE public.monthly_payments FROM anon;
+REVOKE ALL ON TABLE public.payment_attachments FROM anon;
+REVOKE ALL ON TABLE public.activity_logs FROM anon;
+REVOKE ALL ON TABLE public.password_recovery_requests FROM PUBLIC, anon, authenticated;
+
+REVOKE INSERT, UPDATE, DELETE ON TABLE public.profiles FROM authenticated;
+GRANT SELECT ON TABLE public.profiles TO authenticated;
+GRANT UPDATE (full_name) ON TABLE public.profiles TO authenticated;
+
+REVOKE INSERT, UPDATE, DELETE ON TABLE public.activity_logs FROM authenticated;
+GRANT SELECT ON TABLE public.activity_logs TO authenticated;
+
+GRANT SELECT (
+  id,
+  user_id,
+  submitted_full_name,
+  submitted_phone,
+  verification_code_hint,
+  identity_note,
+  status,
+  resolved_by,
+  resolved_at,
+  resolution_note,
+  failed_attempts,
+  max_attempts,
+  expires_at,
+  created_at
+) ON TABLE public.password_recovery_requests TO authenticated;
+
+REVOKE ALL ON FUNCTION public.is_jwt_session_valid(TIMESTAMPTZ) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.normalize_bahrain_digits(TEXT) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.current_user_role() FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.is_active_user() FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.is_approved_user() FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.current_user_account_status() FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.has_any_role(TEXT[]) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.can_access_family_member(UUID, TEXT) FROM PUBLIC, anon;
+
+GRANT EXECUTE ON FUNCTION public.is_jwt_session_valid(TIMESTAMPTZ) TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.normalize_bahrain_digits(TEXT) TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.current_user_role() TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.is_active_user() TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.is_approved_user() TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.current_user_account_status() TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.has_any_role(TEXT[]) TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.can_access_family_member(UUID, TEXT) TO authenticated, service_role;
+
+REVOKE ALL ON FUNCTION public.clear_must_change_password() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.admin_clear_must_change_password(UUID) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.claim_admin_bootstrap_lock(INTEGER) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.finalize_admin_bootstrap_lock(UUID, UUID) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.release_admin_bootstrap_lock(UUID) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.admin_revoke_user_sessions(UUID) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.claim_admin_bootstrap_lock() TO service_role;
-GRANT EXECUTE ON FUNCTION public.finalize_admin_bootstrap_lock(UUID) TO service_role;
-GRANT EXECUTE ON FUNCTION public.release_admin_bootstrap_lock() TO service_role;
+REVOKE ALL ON FUNCTION public.check_api_rate_limit(TEXT, INTEGER, INTEGER) FROM PUBLIC, anon, authenticated;
+
+GRANT EXECUTE ON FUNCTION public.clear_must_change_password() TO service_role;
+GRANT EXECUTE ON FUNCTION public.admin_clear_must_change_password(UUID) TO service_role;
+GRANT EXECUTE ON FUNCTION public.claim_admin_bootstrap_lock(INTEGER) TO service_role;
+GRANT EXECUTE ON FUNCTION public.finalize_admin_bootstrap_lock(UUID, UUID) TO service_role;
+GRANT EXECUTE ON FUNCTION public.release_admin_bootstrap_lock(UUID) TO service_role;
 GRANT EXECUTE ON FUNCTION public.admin_revoke_user_sessions(UUID) TO service_role;
+GRANT EXECUTE ON FUNCTION public.check_api_rate_limit(TEXT, INTEGER, INTEGER) TO service_role;
 
 -- 3.3 Auto-create user profile when a new auth.users row is created
 -- IMPORTANT SECURITY POLICY:
@@ -733,34 +1060,26 @@ ALTER TABLE public.activity_logs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.password_recovery_requests ENABLE ROW LEVEL SECURITY;
 
 -- 4.1 profiles policies
--- Users can always read their OWN profile (so pending/rejected/suspended screens work),
--- while ONLY approved admins/supervisors can view other profiles.
+-- Self-select requires a non-revoked JWT; approved admins/supervisors can view other profiles.
 DROP POLICY IF EXISTS "profiles_select_self_or_admin" ON public.profiles;
 CREATE POLICY "profiles_select_self_or_admin"
   ON public.profiles FOR SELECT
   TO authenticated
-  USING (id = auth.uid() OR public.has_any_role(ARRAY['admin', 'supervisor']));
+  USING (
+    (id = auth.uid() AND public.is_jwt_session_valid(sessions_revoked_at))
+    OR public.has_any_role(ARRAY['admin', 'supervisor'])
+  );
 
--- Approved users can only update non-privileged fields on their own profile;
--- role, account_status, is_active, approved_by, approved_at, and must_change_password are immutable by self.
+-- Approved users can ONLY update their own full_name (column grants + BEFORE UPDATE trigger
+-- block any mutation of phone, linked_member_id, role, account_status, approval, or session fields).
 DROP POLICY IF EXISTS "profiles_update_self_safe" ON public.profiles;
 CREATE POLICY "profiles_update_self_safe"
   ON public.profiles FOR UPDATE
   TO authenticated
   USING (id = auth.uid() AND public.is_approved_user())
-  WITH CHECK (
-    id = auth.uid()
-    AND role = public.current_user_role()
-    AND account_status = public.current_user_account_status()
-    AND is_active = public.is_approved_user()
-  );
+  WITH CHECK (id = auth.uid() AND public.is_approved_user());
 
 DROP POLICY IF EXISTS "profiles_admin_all" ON public.profiles;
-CREATE POLICY "profiles_admin_all"
-  ON public.profiles FOR ALL
-  TO authenticated
-  USING (public.has_any_role(ARRAY['admin']))
-  WITH CHECK (public.has_any_role(ARRAY['admin']));
 
 -- 4.2 fund_settings policies (approved users only)
 DROP POLICY IF EXISTS "fund_settings_select_active" ON public.fund_settings;
@@ -872,7 +1191,7 @@ CREATE POLICY "activity_logs_select_active"
   TO authenticated
   USING (public.has_any_role(ARRAY['admin', 'supervisor', 'viewer']));
 
--- 4.7 password_recovery_requests policies (approved admins only; requests created via server API)
+-- 4.7 password_recovery_requests policies (approved admins read non-sensitive columns only; all mutations via server API)
 DROP POLICY IF EXISTS "password_recovery_admin_select" ON public.password_recovery_requests;
 CREATE POLICY "password_recovery_admin_select"
   ON public.password_recovery_requests FOR SELECT
@@ -880,11 +1199,6 @@ CREATE POLICY "password_recovery_admin_select"
   USING (public.has_any_role(ARRAY['admin']));
 
 DROP POLICY IF EXISTS "password_recovery_admin_update" ON public.password_recovery_requests;
-CREATE POLICY "password_recovery_admin_update"
-  ON public.password_recovery_requests FOR UPDATE
-  TO authenticated
-  USING (public.has_any_role(ARRAY['admin']))
-  WITH CHECK (public.has_any_role(ARRAY['admin']));
 
 -- ============================================================================
 -- 5. SUPABASE STORAGE PRIVATE BUCKET & OBJECT ACCESS POLICIES
