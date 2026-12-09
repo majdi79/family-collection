@@ -1,4 +1,4 @@
-import { handleBackupRestore } from '../../lib/supabaseAdmin.ts';
+import { handleBackupRestore } from '../../lib/supabaseAdmin.js';
 
 interface VercelReq {
   method?: string;

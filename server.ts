@@ -22,7 +22,7 @@ import {
   handleRevokeUserSessions,
   handleUpdateOwnProfile,
   handleUpdateUser,
-} from './lib/supabaseAdmin.ts';
+} from './lib/supabaseAdmin.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3000;

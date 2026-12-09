@@ -1,4 +1,4 @@
-import { handleRevokeUserSessions } from '../../lib/supabaseAdmin.ts';
+import { handleRevokeUserSessions } from '../../lib/supabaseAdmin.js';
 
 interface VercelReq {
   method?: string;

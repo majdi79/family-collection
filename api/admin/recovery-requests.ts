@@ -1,7 +1,7 @@
 import {
   handleListRecoveryRequests,
   handleResolveRecoveryRequest,
-} from '../../lib/supabaseAdmin.ts';
+} from '../../lib/supabaseAdmin.js';
 
 interface VercelReq {
   method?: string;

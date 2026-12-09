@@ -1,4 +1,4 @@
-import { extractClientIp, handlePasswordRecoveryRequest } from '../../lib/supabaseAdmin.ts';
+import { extractClientIp, handlePasswordRecoveryRequest } from '../../lib/supabaseAdmin.js';
 
 interface VercelReq {
   method?: string;

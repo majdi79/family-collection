@@ -3,7 +3,7 @@ import {
   handleDeleteUser,
   handleListUsers,
   handleUpdateUser,
-} from '../../lib/supabaseAdmin.ts';
+} from '../../lib/supabaseAdmin.js';
 
 interface VercelReq {
   method?: string;

@@ -1,4 +1,4 @@
-import { handleMigrateLocalData } from '../../lib/supabaseAdmin.ts';
+import { handleMigrateLocalData } from '../../lib/supabaseAdmin.js';
 
 interface VercelReq {
   method?: string;

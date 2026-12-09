@@ -1,4 +1,4 @@
-import { getSupabaseServerConfig } from '../lib/supabaseAdmin.ts';
+import { getSupabaseServerConfig } from '../lib/supabaseAdmin.js';
 
 interface VercelReq {
   method?: string;

@@ -1,4 +1,4 @@
-import { extractClientIp, handlePhoneRegister } from '../../lib/supabaseAdmin.ts';
+import { extractClientIp, handlePhoneRegister } from '../../lib/supabaseAdmin.js';
 
 interface VercelReq {
   method?: string;

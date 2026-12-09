@@ -1,4 +1,4 @@
-import { handleUpdateOwnProfile } from '../../lib/supabaseAdmin.ts';
+import { handleUpdateOwnProfile } from '../../lib/supabaseAdmin.js';
 
 interface VercelReq {
   method?: string;

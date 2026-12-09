@@ -1,4 +1,4 @@
-import { handleChangeOwnPassword } from '../../lib/supabaseAdmin.ts';
+import { handleChangeOwnPassword } from '../../lib/supabaseAdmin.js';
 
 interface VercelReq {
   method?: string;

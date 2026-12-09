@@ -2,7 +2,7 @@ import {
   extractClientIp,
   handleBootstrapAdmin,
   handleGetBootstrapStatus,
-} from '../../lib/supabaseAdmin.ts';
+} from '../../lib/supabaseAdmin.js';
 
 interface VercelReq {
   method?: string;
