@@ -261,9 +261,16 @@ export const LoginView: React.FC<LoginViewProps> = ({
     <div className="min-h-screen bg-slate-50 flex flex-col justify-between" dir="rtl">
       <header className="border-b border-slate-200 bg-white">
         <div className="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between gap-6">
-          <span className="text-xl font-extrabold font-display text-teal-800 whitespace-nowrap shrink-0">
-            صندوق العائلة
-          </span>
+          <div className="flex items-center gap-2.5 shrink-0">
+            <img
+              src="/assets/aistudio/image_d9b69a81.png"
+              alt="شعار صندوق العائلة"
+              className="w-9 h-9 rounded-lg object-contain shrink-0"
+            />
+            <span className="text-xl font-extrabold font-display text-teal-800 whitespace-nowrap">
+              صندوق العائلة
+            </span>
+          </div>
           <span className="hidden sm:inline text-xs text-slate-500 whitespace-nowrap">
             إدارة الاشتراكات الشهرية · {FIXED_CURRENCY_LABEL}
           </span>
@@ -844,13 +851,16 @@ export const LoginView: React.FC<LoginViewProps> = ({
           {/* Showcase / Product Summary Panel */}
           <div className="lg:col-span-7 flex flex-col justify-center space-y-8 py-2">
             <div className="space-y-4">
+              <img
+                src="/assets/aistudio/image_d9b69a81.png"
+                alt="شعار صندوق العائلة"
+                className="w-16 h-16 rounded-2xl object-contain bg-white border border-slate-200 p-1 shadow-xs"
+              />
               <h2 className="text-3xl sm:text-4xl font-extrabold font-display text-slate-900 leading-tight">
-                نظام سحابي آمن لإدارة صندوق العائلة بدون أي رسوم SMS
+                نظام لإدارة صندوق العائلة
               </h2>
               <p className="text-base text-slate-600 leading-relaxed max-w-2xl">
-                منصة متكاملة مبنية على Supabase وPostgreSQL لمتابعة اشتراكات أفراد العائلة
-                بالدينار البحريني، مع تسجيل مجاني برقم الجوال البحريني (+973) وموافقة إدارية
-                ومصادقة ثنائية عبر تطبيقات المصادقة.
+                منصة متكاملة لمتابعة اشتراكات أفراد العائلة
               </p>
             </div>
 
@@ -898,7 +908,6 @@ export const LoginView: React.FC<LoginViewProps> = ({
       <footer className="border-t border-slate-200 bg-white">
         <div className="max-w-6xl mx-auto px-6 py-4 text-xs text-slate-500 flex flex-wrap items-center justify-between gap-2">
           <span>صندوق العائلة · دخول مجاني برقم الجوال البحريني (+973)</span>
-          <span>Supabase Auth · PostgreSQL RLS · TOTP MFA</span>
         </div>
       </footer>
     </div>

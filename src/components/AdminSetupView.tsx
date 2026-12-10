@@ -148,6 +148,11 @@ export const AdminSetupView: React.FC<AdminSetupViewProps> = ({ onGoToLogin }) =
       <header className="border-b border-slate-200 bg-white">
         <div className="max-w-5xl mx-auto px-6 h-16 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
+            <img
+              src="/assets/aistudio/image_d9b69a81.png"
+              alt="شعار صندوق العائلة"
+              className="w-9 h-9 rounded-lg object-contain shrink-0"
+            />
             <span className="text-xl font-extrabold font-display text-teal-800 whitespace-nowrap">
               صندوق العائلة
             </span>
