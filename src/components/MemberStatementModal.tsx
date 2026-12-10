@@ -14,11 +14,11 @@ import {
   sanitizePhoneForWhatsApp,
 } from '../utils/format';
 import {
-  buildContactAdminMessage,
   buildIndividualReportMessage,
   getWhatsAppUrl,
 } from '../utils/whatsapp';
 import type { AdminWhatsAppContact } from '../supabase';
+import { ContactManagementButtons } from './ContactManagementButtons';
 
 interface MemberStatementModalProps {
   member: FamilyMember | null;
@@ -87,22 +87,6 @@ export const MemberStatementModal: React.FC<MemberStatementModalProps> = ({
 
   const hasValidPhone = sanitizePhoneForWhatsApp(member.phone).length >= 7;
   const whatsappUrl = getWhatsAppUrl(message, member.phone);
-
-  const hasAdminWhatsApp = Boolean(
-    adminContact?.adminPhone && sanitizePhoneForWhatsApp(adminContact.adminPhone).length >= 7
-  );
-  const contactAdminUrl =
-    hasAdminWhatsApp && adminContact
-      ? getWhatsAppUrl(
-          buildContactAdminMessage({
-            fundName: fund.fundName,
-            senderName: member.name || currentUserName || 'عضو الصندوق',
-            fromMonth,
-            toMonth,
-          }),
-          adminContact.adminPhone
-        )
-      : '';
 
   const handleCopy = async () => {
     try {
@@ -352,17 +336,14 @@ export const MemberStatementModal: React.FC<MemberStatementModalProps> = ({
               </button>
             </>
           ) : (
-            hasAdminWhatsApp && (
-              <a
-                href={contactAdminUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex-1 min-w-[200px] h-11 px-4 bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold rounded-xl inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
-              >
-                <MessageCircle className="w-4 h-4 shrink-0" />
-                <span>مراسلة مدير الصندوق عبر واتساب</span>
-              </a>
-            )
+            <ContactManagementButtons
+              adminContact={adminContact}
+              fundName={fund.fundName}
+              senderName={member.name || currentUserName || 'عضو الصندوق'}
+              fromMonth={fromMonth}
+              toMonth={toMonth}
+              variant="inline"
+            />
           )}
           {canExportExcel && (
             <button

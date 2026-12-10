@@ -1390,21 +1390,78 @@ export async function adminDeleteUser(userId: string): Promise<void> {
   });
 }
 
+export interface ManagementWhatsAppContact {
+  role: 'admin' | 'supervisor';
+  name: string;
+  phone: string;
+}
+
 export interface AdminWhatsAppContact {
   adminName: string;
   adminPhone: string;
+  supervisorName?: string;
+  supervisorPhone?: string;
+  admin: ManagementWhatsAppContact | null;
+  supervisor: ManagementWhatsAppContact | null;
+  contacts: ManagementWhatsAppContact[];
 }
 
 export async function fetchAdminWhatsAppContact(): Promise<AdminWhatsAppContact | null> {
   try {
-    const res = await callAuthenticatedApi<{ adminName?: string; adminPhone?: string }>(
-      '/api/account/admin-contact',
-      { method: 'GET' }
-    );
-    const adminPhone = typeof res.adminPhone === 'string' ? res.adminPhone.trim() : '';
-    const adminName = typeof res.adminName === 'string' ? res.adminName.trim() : 'مدير الصندوق';
-    if (!adminPhone) return null;
-    return { adminName: adminName || 'مدير الصندوق', adminPhone };
+    const res = await callAuthenticatedApi<{
+      adminName?: string;
+      adminPhone?: string;
+      supervisorName?: string;
+      supervisorPhone?: string;
+      contacts?: Array<{ role?: string; name?: string; phone?: string }>;
+    }>('/api/account/admin-contact', { method: 'GET' });
+
+    const contacts: ManagementWhatsAppContact[] = [];
+    if (Array.isArray(res.contacts)) {
+      res.contacts.forEach((item) => {
+        const role =
+          item?.role === 'admin' ? 'admin' : item?.role === 'supervisor' ? 'supervisor' : null;
+        const phone = typeof item?.phone === 'string' ? item.phone.trim() : '';
+        if (!role || !phone) return;
+        const defaultName = role === 'admin' ? 'مدير النظام' : 'مشرف الصندوق';
+        const name = typeof item?.name === 'string' && item.name.trim() ? item.name.trim() : defaultName;
+        contacts.push({ role, name, phone });
+      });
+    }
+
+    const fallbackAdminPhone = typeof res.adminPhone === 'string' ? res.adminPhone.trim() : '';
+    const fallbackAdminName =
+      typeof res.adminName === 'string' && res.adminName.trim()
+        ? res.adminName.trim()
+        : 'مدير النظام';
+    if (fallbackAdminPhone && !contacts.some((c) => c.role === 'admin')) {
+      contacts.unshift({ role: 'admin', name: fallbackAdminName, phone: fallbackAdminPhone });
+    }
+
+    const fallbackSupPhone =
+      typeof res.supervisorPhone === 'string' ? res.supervisorPhone.trim() : '';
+    const fallbackSupName =
+      typeof res.supervisorName === 'string' && res.supervisorName.trim()
+        ? res.supervisorName.trim()
+        : 'مشرف الصندوق';
+    if (fallbackSupPhone && !contacts.some((c) => c.role === 'supervisor')) {
+      contacts.push({ role: 'supervisor', name: fallbackSupName, phone: fallbackSupPhone });
+    }
+
+    if (contacts.length === 0) return null;
+
+    const admin = contacts.find((c) => c.role === 'admin') || null;
+    const supervisor = contacts.find((c) => c.role === 'supervisor') || null;
+
+    return {
+      adminName: admin?.name || fallbackAdminName,
+      adminPhone: admin?.phone || '',
+      supervisorName: supervisor?.name || '',
+      supervisorPhone: supervisor?.phone || '',
+      admin,
+      supervisor,
+      contacts,
+    };
   } catch {
     return null;
   }

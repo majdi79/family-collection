@@ -14,7 +14,6 @@ import {
   sanitizePhoneForWhatsApp,
 } from '../utils/format';
 import {
-  buildContactAdminMessage,
   buildDetailedReportMessage,
   buildGroupReportMessage,
   buildIndividualReportMessage,
@@ -23,6 +22,7 @@ import {
   GroupPeriodMemberSummary,
 } from '../utils/whatsapp';
 import type { AdminWhatsAppContact } from '../supabase';
+import { ContactManagementButtons } from './ContactManagementButtons';
 import { DetailedReportSection, DetailedStatusFilter } from './DetailedReportSection';
 
 interface ReportsViewProps {
@@ -375,21 +375,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     selectedMember &&
     sanitizePhoneForWhatsApp(selectedMember.phone).length >= 7;
 
-  const hasAdminWhatsApp = Boolean(
-    adminContact?.adminPhone && sanitizePhoneForWhatsApp(adminContact.adminPhone).length >= 7
-  );
-
-  const contactAdminUrl = useMemo(() => {
-    if (!hasAdminWhatsApp || !adminContact) return '';
-    const senderName = selectedMember?.name || currentUserName || 'عضو الصندوق';
-    const msg = buildContactAdminMessage({
-      fundName: fund.fundName,
-      senderName,
-      fromMonth: effectiveFrom,
-      toMonth: effectiveTo,
-    });
-    return getWhatsAppUrl(msg, adminContact.adminPhone);
-  }, [hasAdminWhatsApp, adminContact, selectedMember, currentUserName, fund.fundName, effectiveFrom, effectiveTo]);
+  const senderDisplayName = selectedMember?.name || currentUserName || 'عضو الصندوق';
 
   const handleCopy = async () => {
     try {
@@ -679,9 +665,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           whatsappText={whatsappText}
           whatsappUrl={whatsappUrl}
           copied={copied}
-          hasAdminWhatsApp={hasAdminWhatsApp}
           adminContact={adminContact}
-          contactAdminUrl={contactAdminUrl}
+          senderName={senderDisplayName}
           onCopy={handleCopy}
           onExportExcel={async () => {
             setExportingExcel(true);
@@ -925,10 +910,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           ) : (
             <div>
               <h3 className="text-base font-bold font-display text-slate-900">
-                تصدير التقرير والتواصل مع المدير
+                تصدير التقرير والتواصل مع الإدارة
               </h3>
               <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-                يمكنك طباعة تقريرك أو تصدير سجلك إلى Excel، أو مراسلة مدير الصندوق مباشرة عبر واتساب لأي استفسار.
+                يمكنك طباعة تقريرك أو تصدير سجلك إلى Excel، أو مراسلة مدير النظام أو مشرف الصندوق مباشرة عبر واتساب لأي استفسار.
               </p>
             </div>
           )}
@@ -1042,27 +1027,16 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   <span>طباعة / PDF</span>
                 </button>
 
-                <div className="pt-3 border-t border-slate-200 space-y-2">
-                  {hasAdminWhatsApp && adminContact ? (
-                    <>
-                      <a
-                        href={contactAdminUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="w-full min-h-[46px] px-4 bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold rounded-xl inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
-                      >
-                        <MessageCircle className="w-4 h-4 shrink-0" />
-                        <span>مراسلة مدير الصندوق عبر واتساب</span>
-                      </a>
-                      <p className="text-[11px] text-slate-500 text-center">
-                        المدير: {adminContact.adminName}
-                      </p>
-                    </>
-                  ) : (
-                    <p className="text-xs text-slate-500 text-center py-2">
-                      رقم واتساب مدير الصندوق غير متوفر حالياً.
-                    </p>
-                  )}
+                <div className="pt-3 border-t border-slate-200">
+                  <ContactManagementButtons
+                    adminContact={adminContact}
+                    fundName={fund.fundName}
+                    senderName={senderDisplayName}
+                    fromMonth={effectiveFrom}
+                    toMonth={effectiveTo}
+                    variant="stacked"
+                    emptyMessage="أرقام التواصل عبر واتساب لمدير النظام أو مشرف الصندوق غير متوفرة حالياً."
+                  />
                 </div>
               </>
             )}

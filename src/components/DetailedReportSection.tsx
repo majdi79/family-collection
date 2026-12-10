@@ -22,6 +22,7 @@ import {
 } from '../utils/format';
 import { DetailedMonthSummary, GroupPeriodMemberSummary } from '../utils/whatsapp';
 import type { AdminWhatsAppContact } from '../supabase';
+import { ContactManagementButtons } from './ContactManagementButtons';
 
 export type DetailedStatusFilter = 'all' | PaymentStatus;
 type DetailedSubView = 'by-member' | 'ledger' | 'by-month';
@@ -44,9 +45,8 @@ interface DetailedReportSectionProps {
   whatsappText: string;
   whatsappUrl: string;
   copied: boolean;
-  hasAdminWhatsApp: boolean;
   adminContact: AdminWhatsAppContact | null;
-  contactAdminUrl: string;
+  senderName: string;
   onCopy: () => void;
   onExportExcel: () => void;
 }
@@ -79,9 +79,8 @@ export const DetailedReportSection: React.FC<DetailedReportSectionProps> = ({
   whatsappText,
   whatsappUrl,
   copied,
-  hasAdminWhatsApp,
   adminContact,
-  contactAdminUrl,
+  senderName,
   onCopy,
   onExportExcel,
 }) => {
@@ -281,17 +280,16 @@ export const DetailedReportSection: React.FC<DetailedReportSectionProps> = ({
               <MessageCircle className="w-4 h-4 shrink-0" />
               <span>{showWhatsAppPanel ? 'إخفاء معاينة واتساب' : 'مشاركة عبر واتساب'}</span>
             </button>
-          ) : hasAdminWhatsApp && adminContact ? (
-            <a
-              href={contactAdminUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="min-h-[40px] px-3.5 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
-            >
-              <MessageCircle className="w-4 h-4 shrink-0" />
-              <span>مراسلة مدير الصندوق عبر واتساب</span>
-            </a>
-          ) : null}
+          ) : (
+            <ContactManagementButtons
+              adminContact={adminContact}
+              fundName={fund.fundName}
+              senderName={senderName}
+              fromMonth={fromMonth}
+              toMonth={toMonth}
+              variant="inline"
+            />
+          )}
         </div>
       </div>
 

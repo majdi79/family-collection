@@ -105,7 +105,8 @@ import {
   ResolvedMonthEntry,
   sanitizePhoneForWhatsApp,
 } from './utils/format';
-import { buildContactAdminMessage, getWhatsAppUrl } from './utils/whatsapp';
+import { getWhatsAppUrl } from './utils/whatsapp';
+import { ContactManagementButtons } from './components/ContactManagementButtons';
 import {
   ACCOUNT_STATUS_DESCRIPTIONS,
   ACCOUNT_STATUS_LABELS,
@@ -344,7 +345,7 @@ export default function App() {
             isPersonalScopeOnly: rolePerms.isPersonalScopeOnly,
             linkedMemberId: userProfile.linkedMemberId ?? null,
           }),
-          userProfile.role !== 'admin' ? fetchAdminWhatsAppContact() : Promise.resolve(null),
+          fetchAdminWhatsAppContact(),
         ]);
         setFund(data.fund);
         setMembers(data.members);
@@ -1072,27 +1073,15 @@ export default function App() {
           })}
         </nav>
 
-        <div className="p-3 border-t border-slate-200 space-y-1">
-          {profile &&
-            profile.role !== 'admin' &&
-            adminContact?.adminPhone &&
-            sanitizePhoneForWhatsApp(adminContact.adminPhone).length >= 7 && (
-              <a
-                href={getWhatsAppUrl(
-                  buildContactAdminMessage({
-                    fundName: activeFund.fundName,
-                    senderName: profile.fullName || displayUsername,
-                  }),
-                  adminContact.adminPhone
-                )}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="w-full h-10 px-3.5 rounded-lg flex items-center gap-3 text-sm font-medium text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 transition-colors whitespace-nowrap"
-              >
-                <MessageCircle className="w-4 h-4 text-emerald-700 shrink-0" />
-                <span>مراسلة المدير (واتساب)</span>
-              </a>
-            )}
+        <div className="p-3 border-t border-slate-200 space-y-1.5">
+          {profile && (
+            <ContactManagementButtons
+              adminContact={adminContact}
+              fundName={activeFund.fundName}
+              senderName={profile.fullName || displayUsername}
+              variant="sidebar"
+            />
+          )}
 
           <button
             type="button"
@@ -1202,24 +1191,12 @@ export default function App() {
                 {scopedMembers.length === 0 &&
                   ' إذا لم يظهر سجلك بعد، تواصل مع مدير النظام لربط حسابك بسجلك العائلي المعتمد.'}
               </span>
-              {adminContact?.adminPhone &&
-                sanitizePhoneForWhatsApp(adminContact.adminPhone).length >= 7 && (
-                  <a
-                    href={getWhatsAppUrl(
-                      buildContactAdminMessage({
-                        fundName: activeFund.fundName,
-                        senderName: profile?.fullName || displayUsername,
-                      }),
-                      adminContact.adminPhone
-                    )}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="h-8 px-3 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
-                  >
-                    <MessageCircle className="w-3.5 h-3.5 shrink-0" />
-                    <span>مراسلة المدير عبر واتساب</span>
-                  </a>
-                )}
+              <ContactManagementButtons
+                adminContact={adminContact}
+                fundName={activeFund.fundName}
+                senderName={profile?.fullName || displayUsername}
+                variant="inline"
+              />
             </div>
           )}
 

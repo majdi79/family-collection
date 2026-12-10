@@ -189,11 +189,18 @@ export function buildIndividualReportMessage(params: {
 export function buildContactAdminMessage(params: {
   fundName: string;
   senderName: string;
+  recipientRole?: 'admin' | 'supervisor';
+  recipientName?: string;
   fromMonth?: string;
   toMonth?: string;
 }): string {
+  const roleGreeting =
+    params.recipientRole === 'supervisor'
+      ? `مشرف *${params.fundName}*`
+      : `مدير *${params.fundName}*`;
+  const namedGreeting = params.recipientName ? `${roleGreeting} (${params.recipientName})` : roleGreeting;
   const lines: string[] = [
-    `السلام عليكم مدير *${params.fundName}*،`,
+    `السلام عليكم ${namedGreeting}،`,
     `أنا *${params.senderName}*، أود التواصل معك بخصوص اشتراكي في الصندوق.`,
   ];
 

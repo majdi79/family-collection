@@ -1141,8 +1141,9 @@ async function verifyUserCurrentPassword(
 
 /**
  * Authenticated endpoint (/api/account/admin-contact).
- * Returns ONLY the primary active approved administrator's display name and WhatsApp phone
- * so regular family members can message the admin via WhatsApp without weakening profiles RLS.
+ * Returns ONLY active approved administrators' and supervisors' display names, roles, and WhatsApp phones
+ * so authenticated users can message the system administrator or fund supervisor via WhatsApp
+ * without weakening profiles RLS.
  */
 export async function handleGetAdminContact(
   authHeader: string | string[] | undefined
@@ -1152,31 +1153,55 @@ export async function handleGetAdminContact(
 
   const { data, error } = await auth.adminClient
     .from('profiles')
-    .select('full_name, phone')
-    .eq('role', 'admin')
+    .select('id, role, full_name, phone')
+    .in('role', ['admin', 'supervisor'])
     .eq('account_status', 'approved')
     .eq('is_active', true)
     .neq('phone', '')
     .order('created_at', { ascending: true })
-    .limit(1)
-    .maybeSingle();
+    .limit(12);
 
   if (error) {
     return {
       status: 500,
-      body: { error: 'تعذّر جلب بيانات التواصل مع مدير النظام.' },
+      body: { error: 'تعذّر جلب بيانات التواصل مع الإدارة.' },
     };
   }
 
-  const adminName = sanitizeText(data?.full_name, 80) || 'مدير الصندوق';
-  const rawPhone = typeof data?.phone === 'string' ? data.phone : '';
-  const normalizedPhone = normalizeBahrainPhoneServer(rawPhone) || normalizePhoneText(rawPhone);
+  const seenPhones = new Set<string>();
+  const contacts: Array<{ role: 'admin' | 'supervisor'; name: string; phone: string }> = [];
+
+  for (const row of data ?? []) {
+    if (!row || row.id === auth.actor.id) continue;
+    const role = row.role === 'admin' ? 'admin' : row.role === 'supervisor' ? 'supervisor' : null;
+    if (!role) continue;
+    const rawPhone = typeof row.phone === 'string' ? row.phone : '';
+    const normalizedPhone = normalizeBahrainPhoneServer(rawPhone) || normalizePhoneText(rawPhone);
+    const digits = normalizedPhone.replace(/\D/g, '');
+    if (digits.length < 7 || seenPhones.has(digits)) continue;
+    seenPhones.add(digits);
+    const defaultLabel = role === 'admin' ? 'مدير النظام' : 'مشرف الصندوق';
+    const name = sanitizeText(row.full_name, 80) || defaultLabel;
+    contacts.push({ role, name, phone: normalizedPhone });
+  }
+
+  // Sort admins first, then supervisors
+  contacts.sort((a, b) => {
+    if (a.role === b.role) return 0;
+    return a.role === 'admin' ? -1 : 1;
+  });
+
+  const primaryAdmin = contacts.find((c) => c.role === 'admin') || null;
+  const primarySupervisor = contacts.find((c) => c.role === 'supervisor') || null;
 
   return {
     status: 200,
     body: {
-      adminName,
-      adminPhone: normalizedPhone,
+      adminName: primaryAdmin?.name || 'مدير النظام',
+      adminPhone: primaryAdmin?.phone || '',
+      supervisorName: primarySupervisor?.name || '',
+      supervisorPhone: primarySupervisor?.phone || '',
+      contacts,
     },
   };
 }
