@@ -1,0 +1,10 @@
+.aistudio
+.git
+.env*
+*.sql
+supabase
+firebase-*
+firestore.*
+security_spec.md
+README.md
+public/assets/aistudio

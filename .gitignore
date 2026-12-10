@@ -2,7 +2,13 @@ node_modules/
 build/
 dist/
 coverage/
+.vercel
+.aistudio/
 .DS_Store
 *.log
+*.tsbuildinfo
+server.js
 .env*
 !.env.example
+firebase-applet-config.json
+public/assets/aistudio/
