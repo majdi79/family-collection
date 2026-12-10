@@ -263,7 +263,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
         <div className="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between gap-6">
           <div className="flex items-center gap-2.5 shrink-0">
             <img
-              src="/assets/aistudio/image_d9b69a81.png"
+              src="/logo.png"
               alt="شعار صندوق العائلة"
               className="w-9 h-9 rounded-lg object-contain shrink-0"
             />
@@ -852,7 +852,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
           <div className="lg:col-span-7 flex flex-col justify-center space-y-8 py-2">
             <div className="space-y-4">
               <img
-                src="/assets/aistudio/image_d9b69a81.png"
+                src="/logo.png"
                 alt="شعار صندوق العائلة"
                 className="w-16 h-16 rounded-2xl object-contain bg-white border border-slate-200 p-1 shadow-xs"
               />

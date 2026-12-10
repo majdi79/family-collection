@@ -604,7 +604,7 @@ export default function App() {
           <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6" dir="rtl">
             <div className="text-center space-y-2.5 flex flex-col items-center">
               <img
-                src="/assets/aistudio/image_d9b69a81.png"
+                src="/logo.png"
                 alt="شعار صندوق العائلة"
                 className="w-14 h-14 rounded-2xl object-contain"
               />
@@ -631,7 +631,7 @@ export default function App() {
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6" dir="rtl">
         <div className="text-center space-y-2.5 flex flex-col items-center">
           <img
-            src="/assets/aistudio/image_d9b69a81.png"
+            src="/logo.png"
             alt="شعار صندوق العائلة"
             className="w-14 h-14 rounded-2xl object-contain"
           />
@@ -1124,7 +1124,7 @@ export default function App() {
       <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 lg:right-0 bg-white border-l border-slate-200 z-30 no-print">
         <div className="h-16 px-5 flex items-center gap-2.5 border-b border-slate-200">
           <img
-            src="/assets/aistudio/image_d9b69a81.png"
+            src="/logo.png"
             alt="شعار صندوق العائلة"
             className="w-9 h-9 rounded-lg object-contain shrink-0"
           />
@@ -1210,7 +1210,7 @@ export default function App() {
           <div className="max-w-6xl mx-auto h-full px-4 lg:px-8 flex items-center justify-between gap-4">
             <div className="min-w-0 flex items-center gap-2">
               <img
-                src="/assets/aistudio/image_d9b69a81.png"
+                src="/logo.png"
                 alt="شعار صندوق العائلة"
                 className="w-8 h-8 rounded-lg object-contain shrink-0 lg:hidden"
               />
