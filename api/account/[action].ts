@@ -1,6 +1,8 @@
 import {
   handleChangeOwnPassword,
+  handleEnrollManagementSubscribers,
   handleGetAdminContact,
+  handleGetManagementSubscribers,
   handleUpdateOwnProfile,
 } from '../../lib/supabaseAdmin.js';
 
@@ -87,6 +89,25 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
     }
     const result = await handleGetAdminContact(req.headers.authorization);
     res.status(result.status).json(result.body);
+    return;
+  }
+
+  if (action === 'management-subscribers') {
+    if (req.method === 'GET') {
+      const result = await handleGetManagementSubscribers(req.headers.authorization);
+      res.status(result.status).json(result.body);
+      return;
+    }
+    if (req.method === 'POST') {
+      const result = await handleEnrollManagementSubscribers(
+        req.headers.authorization,
+        parseBody(req.body)
+      );
+      res.status(result.status).json(result.body);
+      return;
+    }
+    res.setHeader('Allow', 'GET, POST');
+    res.status(405).json({ error: 'Method not allowed' });
     return;
   }
 

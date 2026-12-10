@@ -76,6 +76,18 @@ export interface GroupPeriodMemberSummary {
   remainingTotal: number;
 }
 
+export type ManagementRoleTag = 'admin' | 'supervisor';
+
+function formatMemberNameWithRole(
+  member: FamilyMember,
+  memberRoles?: Record<string, ManagementRoleTag>
+): string {
+  const role = memberRoles?.[member.id];
+  if (role === 'admin') return `${member.name} (مدير النظام)`;
+  if (role === 'supervisor') return `${member.name} (مشرف الصندوق)`;
+  return member.name;
+}
+
 export function buildGroupReportMessage(params: {
   fundName: string;
   fromMonth: string;
@@ -84,6 +96,7 @@ export function buildGroupReportMessage(params: {
   currency: string;
   includeUnpaidList: boolean;
   includePaidList: boolean;
+  memberRoles?: Record<string, ManagementRoleTag>;
 }): string {
   const isSingleMonth = params.fromMonth === params.toMonth;
   const periodTitle = isSingleMonth
@@ -113,7 +126,8 @@ export function buildGroupReportMessage(params: {
     lines.push('');
     lines.push(`*المسددون بالكامل (${fullyPaid.length}):*`);
     fullyPaid.forEach((row) => {
-      lines.push(`✓ ${row.member.name} — ${formatAmount(row.paidTotal, params.currency)}`);
+      const displayName = formatMemberNameWithRole(row.member, params.memberRoles);
+      lines.push(`✓ ${displayName} — ${formatAmount(row.paidTotal, params.currency)}`);
     });
   }
 
@@ -121,11 +135,12 @@ export function buildGroupReportMessage(params: {
     lines.push('');
     lines.push(`*المتبقي عليهم (${withBalance.length}):*`);
     withBalance.forEach((row) => {
+      const displayName = formatMemberNameWithRole(row.member, params.memberRoles);
       const paidNote =
         row.paidTotal > 0
           ? `دفع ${formatAmount(row.paidTotal, params.currency)} · متبقي ${formatAmount(row.remainingTotal, params.currency)}`
           : `متبقي ${formatAmount(row.remainingTotal, params.currency)}`;
-      lines.push(`• ${row.member.name} — ${paidNote}`);
+      lines.push(`• ${displayName} — ${paidNote}`);
     });
   }
 
@@ -141,6 +156,7 @@ export function buildIndividualReportMessage(params: {
   toMonth: string;
   entries: ResolvedMonthEntry[];
   currency: string;
+  memberRoleLabel?: string;
 }): string {
   const isSingleMonth = params.fromMonth === params.toMonth;
   const periodTitle = isSingleMonth
@@ -150,9 +166,12 @@ export function buildIndividualReportMessage(params: {
   const totalExpected = params.entries.reduce((s, e) => s + e.expectedAmount, 0);
   const totalPaid = params.entries.reduce((s, e) => s + e.paidAmount, 0);
   const totalRemaining = params.entries.reduce((s, e) => s + e.remainingAmount, 0);
+  const memberDisplayName = params.memberRoleLabel
+    ? `${params.member.name} (${params.memberRoleLabel})`
+    : params.member.name;
 
   const lines: string[] = [
-    `السلام عليكم *${params.member.name}*،`,
+    `السلام عليكم *${memberDisplayName}*،`,
     `إليك كشف اشتراكاتك في *${params.fundName}*`,
     `الفترة: ${periodTitle}`,
     '——————————————',
@@ -236,6 +255,7 @@ export function buildDetailedReportMessage(params: {
   currency: string;
   statusFilterLabel?: string;
   memberFilterLabel?: string;
+  memberRoles?: Record<string, ManagementRoleTag>;
 }): string {
   const isSingleMonth = params.fromMonth === params.toMonth;
   const periodTitle = isSingleMonth
@@ -279,11 +299,12 @@ export function buildDetailedReportMessage(params: {
   if (params.memberSummaries.length > 0) {
     lines.push('', `*ملخص الأفراد (${params.memberSummaries.length}):*`);
     params.memberSummaries.forEach((row) => {
+      const displayName = formatMemberNameWithRole(row.member, params.memberRoles);
       const statusPart =
         row.remainingTotal <= 0
           ? `✓ مكتمل (${formatAmount(row.paidTotal, params.currency)})`
           : `مدفوع ${formatAmount(row.paidTotal, params.currency)} · متبقي ${formatAmount(row.remainingTotal, params.currency)}`;
-      lines.push(`• ${row.member.name}: ${statusPart}`);
+      lines.push(`• ${displayName}: ${statusPart}`);
     });
   }
 

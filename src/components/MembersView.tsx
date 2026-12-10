@@ -1,13 +1,25 @@
 import React, { useMemo, useState } from 'react';
 import { Edit3, FileText, Phone, Search, UserPlus } from 'lucide-react';
+import type { ManagementSubscriber } from '../supabase';
 import { FamilyMember, MonthlyPayment, UserFund } from '../types';
 import { formatAmount, formatMonthArabic } from '../utils/format';
+import {
+  ManagementEnrollmentBanner,
+  ManagementRoleBadge,
+  ManagementRoleKey,
+} from './ManagementEnrollmentBanner';
 
 interface MembersViewProps {
   fund: UserFund;
   members: FamilyMember[];
   payments: MonthlyPayment[];
   canManageMembers: boolean;
+  memberRoleMap?: Record<string, ManagementRoleKey>;
+  unenrolledManagementSubscribers?: ManagementSubscriber[];
+  onEnrollManagementSubscribers?: (params: {
+    monthlyAmount: number;
+    startMonth: string;
+  }) => Promise<void>;
   onOpenAddMember: () => void;
   onOpenEditMember: (member: FamilyMember) => void;
   onOpenMemberStatement: (member: FamilyMember) => void;
@@ -18,6 +30,9 @@ export const MembersView: React.FC<MembersViewProps> = ({
   members,
   payments,
   canManageMembers,
+  memberRoleMap = {},
+  unenrolledManagementSubscribers = [],
+  onEnrollManagementSubscribers,
   onOpenAddMember,
   onOpenEditMember,
   onOpenMemberStatement,
@@ -56,6 +71,16 @@ export const MembersView: React.FC<MembersViewProps> = ({
 
   return (
     <div className="space-y-6">
+      {onEnrollManagementSubscribers && (
+        <ManagementEnrollmentBanner
+          fund={fund}
+          members={members}
+          unenrolledSubscribers={unenrolledManagementSubscribers}
+          canEnroll={canManageMembers}
+          onEnroll={onEnrollManagementSubscribers}
+        />
+      )}
+
       {/* Summary Strip */}
       <div className="bg-white border border-slate-200 rounded-xl grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x sm:divide-x-reverse divide-slate-200 overflow-hidden">
         <div className="p-4 sm:p-5">
@@ -163,7 +188,10 @@ export const MembersView: React.FC<MembersViewProps> = ({
                     return (
                       <tr key={member.id} className="hover:bg-slate-50/80 transition-colors">
                         <td className="px-5 py-3.5">
-                          <div className="font-semibold text-slate-900">{member.name}</div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-semibold text-slate-900">{member.name}</span>
+                            <ManagementRoleBadge role={memberRoleMap[member.id]} />
+                          </div>
                           <div className="text-xs text-slate-500 mt-0.5">
                             {[
                               member.relation,
@@ -226,8 +254,11 @@ export const MembersView: React.FC<MembersViewProps> = ({
                 <div key={member.id} className="p-4 space-y-3">
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
-                      <div className="text-base font-bold text-slate-900 truncate">
-                        {member.name}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-base font-bold text-slate-900 truncate">
+                          {member.name}
+                        </span>
+                        <ManagementRoleBadge role={memberRoleMap[member.id]} />
                       </div>
                       <div className="text-xs text-slate-500 mt-0.5">
                         <span className={member.isActive ? 'text-teal-700 font-medium' : 'text-slate-400'}>

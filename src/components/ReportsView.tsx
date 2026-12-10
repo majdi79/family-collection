@@ -22,9 +22,14 @@ import {
   GroupPeriodMemberSummary,
 } from '../utils/whatsapp';
 import { ROLE_LABELS } from '../utils/permissions';
-import type { AdminWhatsAppContact } from '../supabase';
+import type { AdminWhatsAppContact, ManagementSubscriber } from '../supabase';
 import { ContactManagementButtons } from './ContactManagementButtons';
 import { DetailedReportSection, DetailedStatusFilter } from './DetailedReportSection';
+import {
+  ManagementEnrollmentBanner,
+  ManagementRoleBadge,
+  ManagementRoleKey,
+} from './ManagementEnrollmentBanner';
 
 interface ReportsViewProps {
   fund: UserFund;
@@ -41,6 +46,13 @@ interface ReportsViewProps {
   currentUserName?: string;
   currentUserRole?: UserRole;
   currentUserPhone?: string;
+  memberRoleMap?: Record<string, ManagementRoleKey>;
+  unenrolledManagementSubscribers?: ManagementSubscriber[];
+  canEnrollManagement?: boolean;
+  onEnrollManagementSubscribers?: (params: {
+    monthlyAmount: number;
+    startMonth: string;
+  }) => Promise<void>;
   onNotify: (msg: string) => void;
 }
 
@@ -61,6 +73,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   currentUserName = '',
   currentUserRole,
   currentUserPhone = '',
+  memberRoleMap = {},
+  unenrolledManagementSubscribers = [],
+  canEnrollManagement = false,
+  onEnrollManagementSubscribers,
   onNotify,
 }) => {
   const personalOnly = isPersonalScopeOnly || !canViewGroupReports;
@@ -366,7 +382,50 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     return { expected, paid, remaining, rate };
   }, [isIndividualScope, individualEntries, groupMemberSummaries]);
 
+  const enrolledManagementMembers = useMemo(() => {
+    if (personalOnly) return [];
+    return members
+      .filter((m) => Boolean(memberRoleMap[m.id]))
+      .sort((a, b) => {
+        const ra = memberRoleMap[a.id];
+        const rb = memberRoleMap[b.id];
+        if (ra === rb) return a.name.localeCompare(b.name, 'ar');
+        return ra === 'admin' ? -1 : 1;
+      });
+  }, [personalOnly, members, memberRoleMap]);
+
+  const includedManagementSummaryNote = useMemo(() => {
+    if (personalOnly || isIndividualScope) return '';
+    const hasAdmin = groupMemberSummaries.some((r) => memberRoleMap[r.member.id] === 'admin');
+    const hasSupervisor = groupMemberSummaries.some(
+      (r) => memberRoleMap[r.member.id] === 'supervisor'
+    );
+    if (hasAdmin && hasSupervisor) {
+      return 'يشمل مدير النظام ومشرف الصندوق ضمن الأعضاء المشتركين';
+    }
+    if (hasAdmin) return 'يشمل مدير النظام ضمن الأعضاء المشتركين';
+    if (hasSupervisor) return 'يشمل مشرف الصندوق ضمن الأعضاء المشتركين';
+    return '';
+  }, [personalOnly, isIndividualScope, groupMemberSummaries, memberRoleMap]);
+
+  const getMemberOptionSuffix = (memberId: string): string => {
+    const role = memberRoleMap[memberId];
+    const roleText =
+      role === 'admin' ? 'مدير النظام' : role === 'supervisor' ? 'مشرف الصندوق' : '';
+    const isOwn = ownSubscribedMember?.id === memberId;
+    const parts = [roleText, isOwn ? 'حسابي الشخصي' : ''].filter(Boolean);
+    return parts.length > 0 ? ` — (${parts.join(' · ')})` : '';
+  };
+
   const whatsappText = useMemo(() => {
+    const selectedRole = selectedMember ? memberRoleMap[selectedMember.id] : undefined;
+    const selectedRoleLabel =
+      selectedRole === 'admin'
+        ? 'مدير النظام'
+        : selectedRole === 'supervisor'
+          ? 'مشرف الصندوق'
+          : undefined;
+
     if (isMyReportMode) {
       if (!selectedMember) return '';
       return buildIndividualReportMessage({
@@ -376,6 +435,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         toMonth: effectiveTo,
         entries: myReportStyle === 'detailed' ? detailedEntries : individualEntries,
         currency: fund.currency,
+        memberRoleLabel: selectedRoleLabel,
       });
     }
     if (effectiveMode === 'detailed') {
@@ -390,6 +450,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         statusFilterLabel:
           detailedStatusFilter === 'all' ? 'جميع الحالات' : getStatusLabelArabic(detailedStatusFilter),
         memberFilterLabel: detailedMemberFilterLabel,
+        memberRoles: memberRoleMap,
       });
     }
     if (effectiveMode === 'individual') {
@@ -401,6 +462,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         toMonth: effectiveTo,
         entries: individualEntries,
         currency: fund.currency,
+        memberRoleLabel: selectedRoleLabel,
       });
     }
     return buildGroupReportMessage({
@@ -411,6 +473,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       currency: fund.currency,
       includePaidList,
       includeUnpaidList,
+      memberRoles: memberRoleMap,
     });
   }, [
     isMyReportMode,
@@ -418,6 +481,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     effectiveMode,
     personalOnly,
     selectedMember,
+    memberRoleMap,
     fund.fundName,
     fund.currency,
     effectiveFrom,
@@ -472,17 +536,38 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
   if (members.length === 0) {
     return (
-      <div className="bg-white border border-slate-200 rounded-xl px-6 py-14 text-center space-y-2">
-        <h3 className="text-lg font-bold font-display text-slate-900">لا توجد بيانات لإصدار التقارير</h3>
-        <p className="text-sm text-slate-600">
-          أضف أفراد العائلة أولاً لتتمكن من إصدار التقارير الشهرية والفردية ومشاركتها عبر واتساب.
-        </p>
+      <div className="space-y-4">
+        {!personalOnly && onEnrollManagementSubscribers && (
+          <ManagementEnrollmentBanner
+            fund={fund}
+            members={members}
+            unenrolledSubscribers={unenrolledManagementSubscribers}
+            canEnroll={canEnrollManagement}
+            onEnroll={onEnrollManagementSubscribers}
+          />
+        )}
+        <div className="bg-white border border-slate-200 rounded-xl px-6 py-14 text-center space-y-2">
+          <h3 className="text-lg font-bold font-display text-slate-900">لا توجد بيانات لإصدار التقارير</h3>
+          <p className="text-sm text-slate-600">
+            أضف أفراد العائلة أولاً (أو أدرج مدير النظام ومشرف الصندوق كأعضاء مشتركين أعلاه) لتتمكن من إصدار التقارير الشهرية والفردية ومشاركتها عبر واتساب.
+          </p>
+        </div>
       </div>
     );
   }
 
   return (
     <div className="space-y-6">
+      {!personalOnly && onEnrollManagementSubscribers && (
+        <ManagementEnrollmentBanner
+          fund={fund}
+          members={members}
+          unenrolledSubscribers={unenrolledManagementSubscribers}
+          canEnroll={canEnrollManagement}
+          onEnroll={onEnrollManagementSubscribers}
+        />
+      )}
+
       {/* Report Configuration Controls */}
       <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4 no-print">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -722,8 +807,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 {members.map((m) => (
                   <option key={m.id} value={m.id}>
                     {m.name}
-                    {ownSubscribedMember?.id === m.id ? ' — (حسابي الشخصي)' : ''} (
-                    {formatAmount(m.monthlyAmount, fund.currency)})
+                    {getMemberOptionSuffix(m.id)} ({formatAmount(m.monthlyAmount, fund.currency)})
                   </option>
                 ))}
               </select>
@@ -742,8 +826,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 {members.map((m) => (
                   <option key={m.id} value={m.id}>
                     {m.name}
-                    {ownSubscribedMember?.id === m.id ? ' — (حسابي الشخصي)' : ''} (
-                    {formatAmount(m.monthlyAmount, fund.currency)})
+                    {getMemberOptionSuffix(m.id)} ({formatAmount(m.monthlyAmount, fund.currency)})
                   </option>
                 ))}
               </select>
@@ -766,6 +849,41 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             </div>
           )}
         </div>
+
+        {effectiveMode === 'individual' && !personalOnly && enrolledManagementMembers.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-100">
+            <span className="text-xs font-medium text-slate-500">وصول سريع لتقارير الإدارة المشتركة:</span>
+            {enrolledManagementMembers.map((mgmtMember) => {
+              const roleKey = memberRoleMap[mgmtMember.id];
+              const isSelected = selectedMemberId === mgmtMember.id;
+              return (
+                <button
+                  key={mgmtMember.id}
+                  type="button"
+                  onClick={() => setSelectedMemberId(mgmtMember.id)}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg border inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                    isSelected
+                      ? 'bg-teal-700 text-white border-teal-700'
+                      : 'bg-slate-50 hover:bg-slate-100 text-slate-800 border-slate-200'
+                  }`}
+                >
+                  <span>{mgmtMember.name}</span>
+                  <span
+                    className={`text-[10px] px-1.5 py-0.5 rounded ${
+                      isSelected
+                        ? 'bg-teal-800/80 text-teal-50'
+                        : roleKey === 'admin'
+                          ? 'bg-teal-100 text-teal-800'
+                          : 'bg-indigo-100 text-indigo-800'
+                    }`}
+                  >
+                    {roleKey === 'admin' ? 'مدير النظام' : 'مشرف الصندوق'}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         {isRenderingDetailedView && (
           <div className="relative">
@@ -816,6 +934,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           copied={copied}
           adminContact={adminContact}
           senderName={senderDisplayName}
+          memberRoleMap={memberRoleMap}
           onCopy={handleCopy}
           onExportExcel={async () => {
             setExportingExcel(true);
@@ -861,18 +980,24 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl overflow-hidden print-container">
           <div className="px-5 py-4 border-b border-slate-200">
-            <h3 className="text-lg font-bold font-display text-slate-900">
-              {isIndividualScope && selectedMember
-                ? personalOnly || isMyReportMode
-                  ? `تقريري الشخصي — ${selectedMember.name}`
-                  : `تقرير فردي — ${selectedMember.name}`
-                : `تقرير ${fund.fundName}`}
-            </h3>
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-lg font-bold font-display text-slate-900">
+                {isIndividualScope && selectedMember
+                  ? personalOnly || isMyReportMode
+                    ? `تقريري الشخصي — ${selectedMember.name}`
+                    : `تقرير فردي — ${selectedMember.name}`
+                  : `تقرير ${fund.fundName}`}
+              </h3>
+              {isIndividualScope && selectedMember && (
+                <ManagementRoleBadge role={memberRoleMap[selectedMember.id]} />
+              )}
+            </div>
             <p className="text-xs text-slate-500 mt-0.5">
               {effectiveFrom === effectiveTo
                 ? `شهر ${formatMonthArabic(effectiveFrom)}`
                 : `الفترة من ${formatMonthArabic(effectiveFrom)} إلى ${formatMonthArabic(effectiveTo)}`}
               {` · ${rangeMonths.length} ${rangeMonths.length === 1 ? 'شهر' : 'أشهر'}`}
+              {includedManagementSummaryNote ? ` · ${includedManagementSummaryNote}` : ''}
             </p>
           </div>
 
@@ -982,7 +1107,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   {groupMemberSummaries.map((row) => (
                     <tr key={row.member.id}>
                       <td className="px-5 py-3">
-                        <div className="font-semibold text-slate-900">{row.member.name}</div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-semibold text-slate-900">{row.member.name}</span>
+                          <ManagementRoleBadge role={memberRoleMap[row.member.id]} />
+                        </div>
                         <div className="text-xs text-slate-500 mt-0.5">
                           التزام: {row.paidMonthsCount} من {row.monthsCount}{' '}
                           {row.monthsCount === 1 ? 'شهر' : 'أشهر'}

@@ -12,8 +12,10 @@ import {
   handleChangeOwnPassword,
   handleCreateUser,
   handleDeleteUser,
+  handleEnrollManagementSubscribers,
   handleGetAdminContact,
   handleGetBootstrapStatus,
+  handleGetManagementSubscribers,
   handleListRecoveryRequests,
   handleListUsers,
   handleMigrateLocalData,
@@ -90,6 +92,19 @@ async function startServer() {
   app.get('/api/account/admin-contact', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const result = await handleGetAdminContact(req.headers.authorization);
+    res.status(result.status).json(result.body);
+  });
+
+  app.get('/api/account/management-subscribers', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const result = await handleGetManagementSubscribers(req.headers.authorization);
+    res.status(result.status).json(result.body);
+  });
+
+  app.post('/api/account/management-subscribers', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const result = await handleEnrollManagementSubscribers(req.headers.authorization, body);
     res.status(result.status).json(result.body);
   });
 

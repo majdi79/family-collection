@@ -1337,6 +1337,9 @@ export async function adminCreateUser(payload: {
   role: UserRole;
   linkedMemberId?: string | null;
   mustChangePassword?: boolean;
+  autoEnrollSubscriber?: boolean;
+  subscriberMonthlyAmount?: number;
+  subscriberStartMonth?: string;
 }): Promise<UserProfile> {
   const res = await callAuthenticatedApi<{ user: Record<string, unknown> }>('/api/admin/users', {
     method: 'POST',
@@ -1465,6 +1468,81 @@ export async function fetchAdminWhatsAppContact(): Promise<AdminWhatsAppContact 
   } catch {
     return null;
   }
+}
+
+export interface ManagementSubscriber {
+  profileId: string;
+  fullName: string;
+  phone: string;
+  role: 'admin' | 'supervisor';
+  linkedMemberId: string | null;
+}
+
+function mapManagementSubscribers(raw: unknown): ManagementSubscriber[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter(
+      (item): item is Record<string, unknown> =>
+        Boolean(item) &&
+        typeof item === 'object' &&
+        ((item as Record<string, unknown>).role === 'admin' ||
+          (item as Record<string, unknown>).role === 'supervisor')
+    )
+    .map((item): ManagementSubscriber => {
+      const role: 'admin' | 'supervisor' = item.role === 'admin' ? 'admin' : 'supervisor';
+      return {
+        profileId: String(item.profileId || ''),
+        fullName: String(item.fullName || (role === 'admin' ? 'مدير النظام' : 'مشرف الصندوق')),
+        phone: String(item.phone || ''),
+        role,
+        linkedMemberId:
+          typeof item.linkedMemberId === 'string' && item.linkedMemberId.trim()
+            ? item.linkedMemberId.trim()
+            : null,
+      };
+    })
+    .filter((item) => Boolean(item.profileId));
+}
+
+export async function fetchManagementSubscribers(): Promise<ManagementSubscriber[]> {
+  try {
+    const res = await callAuthenticatedApi<{ subscribers?: Array<Record<string, unknown>> }>(
+      '/api/account/management-subscribers',
+      { method: 'GET' }
+    );
+    return mapManagementSubscribers(res.subscribers);
+  } catch {
+    return [];
+  }
+}
+
+export async function enrollManagementSubscribers(params?: {
+  profileIds?: string[];
+  monthlyAmount?: number;
+  startMonth?: string;
+  linkMap?: Record<string, string>;
+}): Promise<{
+  createdCount: number;
+  linkedCount: number;
+  alreadyEnrolledCount: number;
+  subscribers: ManagementSubscriber[];
+}> {
+  const res = await callAuthenticatedApi<{
+    createdCount?: number;
+    linkedCount?: number;
+    alreadyEnrolledCount?: number;
+    subscribers?: Array<Record<string, unknown>>;
+  }>('/api/account/management-subscribers', {
+    method: 'POST',
+    body: params || {},
+  });
+
+  return {
+    createdCount: Number(res.createdCount || 0),
+    linkedCount: Number(res.linkedCount || 0),
+    alreadyEnrolledCount: Number(res.alreadyEnrolledCount || 0),
+    subscribers: mapManagementSubscribers(res.subscribers),
+  };
 }
 
 export async function adminListRecoveryRequests(): Promise<PasswordRecoveryRequest[]> {

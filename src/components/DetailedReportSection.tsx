@@ -23,6 +23,7 @@ import {
 import { DetailedMonthSummary, GroupPeriodMemberSummary } from '../utils/whatsapp';
 import type { AdminWhatsAppContact } from '../supabase';
 import { ContactManagementButtons } from './ContactManagementButtons';
+import { ManagementRoleBadge, ManagementRoleKey } from './ManagementEnrollmentBanner';
 
 export type DetailedStatusFilter = 'all' | PaymentStatus;
 type DetailedSubView = 'by-member' | 'ledger' | 'by-month';
@@ -47,6 +48,7 @@ interface DetailedReportSectionProps {
   copied: boolean;
   adminContact: AdminWhatsAppContact | null;
   senderName: string;
+  memberRoleMap?: Record<string, ManagementRoleKey>;
   onCopy: () => void;
   onExportExcel: () => void;
 }
@@ -81,6 +83,7 @@ export const DetailedReportSection: React.FC<DetailedReportSectionProps> = ({
   copied,
   adminContact,
   senderName,
+  memberRoleMap = {},
   onCopy,
   onExportExcel,
 }) => {
@@ -577,6 +580,7 @@ export const DetailedReportSection: React.FC<DetailedReportSectionProps> = ({
                       <div>
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-bold text-slate-900">{group.member.name}</span>
+                          <ManagementRoleBadge role={memberRoleMap[group.member.id]} />
                           {group.member.relation && (
                             <span className="text-xs text-slate-500">({group.member.relation})</span>
                           )}
@@ -706,7 +710,10 @@ export const DetailedReportSection: React.FC<DetailedReportSectionProps> = ({
                       {formatMonthArabic(entry.monthKey)}
                     </td>
                     <td className="px-3 py-2.5">
-                      <div className="font-semibold text-slate-900">{entry.member.name}</div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-semibold text-slate-900">{entry.member.name}</span>
+                        <ManagementRoleBadge role={memberRoleMap[entry.member.id]} />
+                      </div>
                       {entry.member.relation && (
                         <div className="text-[11px] text-slate-500">{entry.member.relation}</div>
                       )}

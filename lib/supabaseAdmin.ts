@@ -1206,6 +1206,293 @@ export async function handleGetAdminContact(
   };
 }
 
+function getCurrentMonthKeyServer(): string {
+  const now = new Date();
+  const y = now.getUTCFullYear();
+  const m = String(now.getUTCMonth() + 1).padStart(2, '0');
+  return `${y}-${m}`;
+}
+
+function phoneDigits(raw: unknown): string {
+  const norm = normalizeBahrainPhoneServer(raw) || normalizePhoneText(raw);
+  return norm.replace(/\D/g, '');
+}
+
+function normalizeArabicNameKey(raw: unknown): string {
+  return sanitizeText(raw, 80).replace(/\s+/g, ' ').toLowerCase();
+}
+
+/**
+ * Returns active approved admin and supervisor accounts with their linked_member_id
+ * so Monthly, Period, Individual, and Detailed reports can identify and include them as subscribers.
+ * Restricted strictly to roles with full-fund visibility (admin, supervisor, viewer); never exposed to 'member'.
+ */
+export async function handleGetManagementSubscribers(
+  authHeader: string | string[] | undefined
+): Promise<ApiResult> {
+  const auth = await authenticateRequest(authHeader, ['admin', 'supervisor', 'viewer']);
+  if ('failure' in auth) return auth.failure;
+
+  const { data, error } = await auth.adminClient
+    .from('profiles')
+    .select('id, role, full_name, phone, linked_member_id')
+    .in('role', ['admin', 'supervisor'])
+    .eq('account_status', 'approved')
+    .eq('is_active', true)
+    .order('created_at', { ascending: true })
+    .limit(50);
+
+  if (error) {
+    return {
+      status: 500,
+      body: { error: 'تعذّر جلب قائمة مدير النظام ومشرف الصندوق.' },
+    };
+  }
+
+  const subscribers = (data ?? [])
+    .filter((row) => row && (row.role === 'admin' || row.role === 'supervisor'))
+    .map((row) => {
+      const role = row.role === 'admin' ? 'admin' : 'supervisor';
+      const rawPhone = typeof row.phone === 'string' ? row.phone : '';
+      const normalizedPhone = normalizeBahrainPhoneServer(rawPhone) || normalizePhoneText(rawPhone);
+      return {
+        profileId: String(row.id),
+        fullName:
+          sanitizeText(row.full_name, 80) ||
+          (role === 'admin' ? 'مدير النظام' : 'مشرف الصندوق'),
+        phone: normalizedPhone,
+        role,
+        linkedMemberId:
+          typeof row.linked_member_id === 'string' && UUID_RE.test(row.linked_member_id)
+            ? row.linked_member_id
+            : null,
+      };
+    })
+    .sort((a, b) => {
+      if (a.role === b.role) return 0;
+      return a.role === 'admin' ? -1 : 1;
+    });
+
+  return {
+    status: 200,
+    body: { subscribers },
+  };
+}
+
+/**
+ * Enrolls active approved admin & supervisor accounts as subscribing family_members
+ * (or links them to an existing matching family_members record) so they automatically appear in
+ * Monthly, Period, Individual, and Detailed reports as subscribing members.
+ */
+export async function handleEnrollManagementSubscribers(
+  authHeader: string | string[] | undefined,
+  body: Record<string, unknown>
+): Promise<ApiResult> {
+  const auth = await authenticateRequest(authHeader, ['admin', 'supervisor']);
+  if ('failure' in auth) return auth.failure;
+
+  const requestedIds = Array.isArray(body.profileIds)
+    ? body.profileIds
+        .filter((id): id is string => typeof id === 'string' && UUID_RE.test(id.trim()))
+        .map((id) => id.trim())
+    : null;
+
+  const linkMapRaw =
+    body.linkMap && typeof body.linkMap === 'object' && !Array.isArray(body.linkMap)
+      ? (body.linkMap as Record<string, unknown>)
+      : {};
+
+  const [{ data: profilesData, error: profErr }, { data: membersData, error: memErr }] =
+    await Promise.all([
+      auth.adminClient
+        .from('profiles')
+        .select('id, role, full_name, phone, linked_member_id')
+        .in('role', ['admin', 'supervisor'])
+        .eq('account_status', 'approved')
+        .eq('is_active', true)
+        .order('created_at', { ascending: true })
+        .limit(50),
+      auth.adminClient
+        .from('family_members')
+        .select('id, name, phone, monthly_amount, start_month, is_active'),
+    ]);
+
+  if (profErr || memErr) {
+    return {
+      status: 500,
+      body: { error: 'تعذّر قراءة بيانات الحسابات أو أفراد العائلة.' },
+    };
+  }
+
+  const allMembers = membersData ?? [];
+  const memberById = new Map<string, (typeof allMembers)[number]>();
+  const memberByPhone = new Map<string, (typeof allMembers)[number]>();
+  const memberByName = new Map<string, (typeof allMembers)[number]>();
+
+  const amountFreq = new Map<number, number>();
+  let earliestStart = '';
+
+  for (const m of allMembers) {
+    const mid = String(m.id);
+    memberById.set(mid, m);
+    const digits = phoneDigits(m.phone);
+    if (digits.length >= 7 && !memberByPhone.has(digits)) {
+      memberByPhone.set(digits, m);
+    }
+    const nameKey = normalizeArabicNameKey(m.name);
+    if (nameKey && !memberByName.has(nameKey)) {
+      memberByName.set(nameKey, m);
+    }
+    if (m.is_active) {
+      const amt = clampAmount(m.monthly_amount);
+      if (amt > 0) {
+        amountFreq.set(amt, (amountFreq.get(amt) ?? 0) + 1);
+      }
+      if (typeof m.start_month === 'string' && MONTH_KEY_RE.test(m.start_month)) {
+        if (!earliestStart || m.start_month < earliestStart) {
+          earliestStart = m.start_month;
+        }
+      }
+    }
+  }
+
+  let defaultAmount = 0;
+  let bestCount = 0;
+  for (const [amt, count] of amountFreq.entries()) {
+    if (count > bestCount) {
+      bestCount = count;
+      defaultAmount = amt;
+    }
+  }
+
+  const hasExplicitAmount =
+    body.monthlyAmount !== undefined &&
+    body.monthlyAmount !== null &&
+    String(body.monthlyAmount).trim() !== '';
+  const monthlyAmount = hasExplicitAmount ? clampAmount(body.monthlyAmount) : defaultAmount;
+
+  const rawStartMonth = typeof body.startMonth === 'string' ? body.startMonth.trim() : '';
+  const startMonth = MONTH_KEY_RE.test(rawStartMonth)
+    ? rawStartMonth
+    : earliestStart || getCurrentMonthKeyServer();
+
+  const targetProfiles = (profilesData ?? []).filter((p) => {
+    if (!p || (p.role !== 'admin' && p.role !== 'supervisor')) return false;
+    if (requestedIds && requestedIds.length > 0 && !requestedIds.includes(String(p.id))) {
+      return false;
+    }
+    return true;
+  });
+
+  let createdCount = 0;
+  let linkedCount = 0;
+  let alreadyEnrolledCount = 0;
+  const enrolledNames: string[] = [];
+
+  for (const prof of targetProfiles) {
+    const pid = String(prof.id);
+    const role: 'admin' | 'supervisor' = prof.role === 'admin' ? 'admin' : 'supervisor';
+    const roleLabel = role === 'admin' ? 'مدير النظام' : 'مشرف الصندوق';
+    const displayName = sanitizeText(prof.full_name, 80) || roleLabel;
+    const rawPhone = typeof prof.phone === 'string' ? prof.phone : '';
+    const normalizedPhone = normalizeBahrainPhoneServer(rawPhone) || normalizePhoneText(rawPhone);
+
+    // 1) Already linked to a valid family_members row
+    if (typeof prof.linked_member_id === 'string' && memberById.has(prof.linked_member_id)) {
+      alreadyEnrolledCount += 1;
+      continue;
+    }
+
+    // 2) Explicitly mapped to an existing member row
+    const explicitMemberId =
+      typeof linkMapRaw[pid] === 'string' && UUID_RE.test(String(linkMapRaw[pid]).trim())
+        ? String(linkMapRaw[pid]).trim()
+        : '';
+
+    let matchedMember =
+      (explicitMemberId ? memberById.get(explicitMemberId) : undefined) ||
+      (phoneDigits(normalizedPhone).length >= 7
+        ? memberByPhone.get(phoneDigits(normalizedPhone))
+        : undefined) ||
+      memberByName.get(normalizeArabicNameKey(displayName));
+
+    if (matchedMember) {
+      const { error: linkErr } = await auth.adminClient
+        .from('profiles')
+        .update({ linked_member_id: matchedMember.id })
+        .eq('id', pid);
+      if (!linkErr) {
+        linkedCount += 1;
+        enrolledNames.push(`${displayName} (${roleLabel})`);
+      }
+      continue;
+    }
+
+    // 3) Create a new subscribing family_members record and link it
+    const { data: insertedMember, error: insertErr } = await auth.adminClient
+      .from('family_members')
+      .insert({
+        name: displayName,
+        phone: normalizedPhone,
+        relation: roleLabel,
+        monthly_amount: monthlyAmount,
+        start_month: startMonth,
+        is_active: true,
+        created_by: auth.actor.id,
+        updated_by: auth.actor.id,
+      })
+      .select('id, name, phone, monthly_amount, start_month, is_active')
+      .single();
+
+    if (insertErr || !insertedMember) {
+      continue;
+    }
+
+    memberById.set(String(insertedMember.id), insertedMember);
+    const insDigits = phoneDigits(insertedMember.phone);
+    if (insDigits.length >= 7) {
+      memberByPhone.set(insDigits, insertedMember);
+    }
+    memberByName.set(normalizeArabicNameKey(insertedMember.name), insertedMember);
+
+    await auth.adminClient
+      .from('profiles')
+      .update({ linked_member_id: insertedMember.id })
+      .eq('id', pid);
+
+    createdCount += 1;
+    enrolledNames.push(`${displayName} (${roleLabel})`);
+  }
+
+  if (createdCount > 0 || linkedCount > 0) {
+    await logAdminActivity(
+      auth.adminClient,
+      auth.actor,
+      'user_manage',
+      'family_members',
+      null,
+      `إدراج وربط الإدارة كأعضاء مشتركين في التقارير: ${enrolledNames.join('، ')}`,
+      { createdCount, linkedCount, alreadyEnrolledCount, monthlyAmount, startMonth }
+    );
+  }
+
+  const refreshed = await handleGetManagementSubscribers(authHeader);
+  const refreshedList =
+    refreshed.status === 200 && Array.isArray(refreshed.body.subscribers)
+      ? refreshed.body.subscribers
+      : [];
+
+  return {
+    status: 200,
+    body: {
+      createdCount,
+      linkedCount,
+      alreadyEnrolledCount,
+      subscribers: refreshedList,
+    },
+  };
+}
+
 /**
  * Server-enforced password change endpoint (/api/account/change-password).
  * - Only clears must_change_password AFTER Supabase Auth password update succeeds on the server.
@@ -1627,6 +1914,65 @@ export async function handleCreateUser(
     };
   }
 
+  let finalLinkedMemberId = linkedMemberId;
+  const autoEnrollSubscriber = body.autoEnrollSubscriber === true;
+
+  if (!finalLinkedMemberId && autoEnrollSubscriber && (role === 'admin' || role === 'supervisor')) {
+    const roleLabel = role === 'admin' ? 'مدير النظام' : 'مشرف الصندوق';
+    const { data: existingMembers } = await auth.adminClient
+      .from('family_members')
+      .select('id, name, phone, monthly_amount, start_month, is_active');
+    const membersList = existingMembers ?? [];
+    const targetDigits = phoneDigits(phone);
+    const targetNameKey = normalizeArabicNameKey(fullName);
+
+    const matched = membersList.find((m) => {
+      const mDigits = phoneDigits(m.phone);
+      if (targetDigits.length >= 7 && mDigits === targetDigits) return true;
+      return Boolean(targetNameKey && normalizeArabicNameKey(m.name) === targetNameKey);
+    });
+
+    if (matched) {
+      finalLinkedMemberId = String(matched.id);
+    } else {
+      const explicitAmt =
+        body.subscriberMonthlyAmount !== undefined &&
+        body.subscriberMonthlyAmount !== null &&
+        String(body.subscriberMonthlyAmount).trim() !== ''
+          ? clampAmount(body.subscriberMonthlyAmount)
+          : 0;
+      const rawStart =
+        typeof body.subscriberStartMonth === 'string' ? body.subscriberStartMonth.trim() : '';
+      const validStart = MONTH_KEY_RE.test(rawStart) ? rawStart : getCurrentMonthKeyServer();
+
+      const { data: createdMember } = await auth.adminClient
+        .from('family_members')
+        .insert({
+          name: fullName,
+          phone,
+          relation: roleLabel,
+          monthly_amount: explicitAmt,
+          start_month: validStart,
+          is_active: true,
+          created_by: auth.actor.id,
+          updated_by: auth.actor.id,
+        })
+        .select('id')
+        .single();
+
+      if (createdMember?.id) {
+        finalLinkedMemberId = String(createdMember.id);
+      }
+    }
+
+    if (finalLinkedMemberId) {
+      await auth.adminClient
+        .from('profiles')
+        .update({ linked_member_id: finalLinkedMemberId })
+        .eq('id', created.user.id);
+    }
+  }
+
   await logAdminActivity(
     auth.adminClient,
     auth.actor,
@@ -1634,10 +1980,26 @@ export async function handleCreateUser(
     'profiles',
     created.user.id,
     `إنشاء واعتماد مستخدم جديد: ${fullName} (${phone || username} · ${role})`,
-    { target_username: username, phone, role, account_status: 'approved', must_change_password: mustChangePassword }
+    {
+      target_username: username,
+      phone,
+      role,
+      account_status: 'approved',
+      must_change_password: mustChangePassword,
+      linked_member_id: finalLinkedMemberId,
+    }
   );
 
-  return { status: 201, body: { user: { ...profileRow, last_sign_in_at: null } } };
+  return {
+    status: 201,
+    body: {
+      user: {
+        ...profileRow,
+        linked_member_id: finalLinkedMemberId,
+        last_sign_in_at: null,
+      },
+    },
+  };
 }
 
 export async function handleUpdateUser(

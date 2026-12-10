@@ -63,13 +63,16 @@ import {
   createMember,
   deleteMemberAndPayments,
   deletePaymentAttachment,
+  enrollManagementSubscribers,
   extractDisplayUsername,
   fetchAdminWhatsAppContact,
   fetchAllFundData,
+  fetchManagementSubscribers,
   fetchUserProfile,
   getMfaAssuranceLevel,
   isSupabaseConfigured,
   listTotpFactors,
+  ManagementSubscriber,
   mapAuthErrorToArabic,
   recordReminderSent,
   saveMonthlyPayment,
@@ -172,6 +175,7 @@ export default function App() {
   const [attachments, setAttachments] = useState<PaymentAttachment[]>([]);
   const [activityLogs, setActivityLogs] = useState<ActivityLogEntry[]>([]);
   const [adminContact, setAdminContact] = useState<AdminWhatsAppContact | null>(null);
+  const [managementSubscribers, setManagementSubscribers] = useState<ManagementSubscriber[]>([]);
   const [dataLoading, setDataLoading] = useState(true);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('ledger');
@@ -239,6 +243,7 @@ export default function App() {
         setAttachments([]);
         setActivityLogs([]);
         setAdminContact(null);
+        setManagementSubscribers([]);
         setMfaRequired(false);
         setMfaFactorId(null);
         setMfaCode('');
@@ -340,12 +345,15 @@ export default function App() {
 
         const displayName = extractDisplayUsername(authUser, userProfile);
         const rolePerms = getRolePermissions(userProfile.role);
-        const [data, contact] = await Promise.all([
+        const [data, contact, mgmtSubs] = await Promise.all([
           fetchAllFundData(displayName, {
             isPersonalScopeOnly: rolePerms.isPersonalScopeOnly,
             linkedMemberId: userProfile.linkedMemberId ?? null,
           }),
           fetchAdminWhatsAppContact(),
+          rolePerms.isPersonalScopeOnly
+            ? Promise.resolve<ManagementSubscriber[]>([])
+            : fetchManagementSubscribers(),
         ]);
         setFund(data.fund);
         setMembers(data.members);
@@ -353,6 +361,7 @@ export default function App() {
         setAttachments(data.attachments);
         setActivityLogs(data.activityLogs);
         setAdminContact(contact);
+        setManagementSubscribers(mgmtSubs);
         setDbState('connected');
       } catch (err) {
         const msg =
@@ -418,6 +427,70 @@ export default function App() {
     if (!linkedMemberId) return [];
     return members.filter((m) => m.id === linkedMemberId);
   }, [permissions.isPersonalScopeOnly, linkedMemberId, members]);
+
+  // Map family_members IDs to their admin/supervisor role (explicit linked_member_id first, then exact phone match)
+  const { memberRoleMap, unenrolledManagementSubscribers } = useMemo(() => {
+    const roleMap: Record<string, 'admin' | 'supervisor'> = {};
+    if (permissions.isPersonalScopeOnly || managementSubscribers.length === 0) {
+      return { memberRoleMap: roleMap, unenrolledManagementSubscribers: [] as ManagementSubscriber[] };
+    }
+
+    const memberById = new Map<string, FamilyMember>();
+    const memberByPhone = new Map<string, FamilyMember>();
+    members.forEach((m) => {
+      memberById.set(m.id, m);
+      const digits = sanitizePhoneForWhatsApp(m.phone);
+      if (digits.length >= 7 && !memberByPhone.has(digits)) {
+        memberByPhone.set(digits, m);
+      }
+    });
+
+    const unenrolled: ManagementSubscriber[] = [];
+
+    managementSubscribers.forEach((sub) => {
+      let matchedMember: FamilyMember | undefined;
+      if (sub.linkedMemberId && memberById.has(sub.linkedMemberId)) {
+        matchedMember = memberById.get(sub.linkedMemberId);
+      } else {
+        const subDigits = sanitizePhoneForWhatsApp(sub.phone);
+        if (subDigits.length >= 7) {
+          matchedMember = memberByPhone.get(subDigits);
+        }
+      }
+
+      if (matchedMember) {
+        if (!roleMap[matchedMember.id] || sub.role === 'admin') {
+          roleMap[matchedMember.id] = sub.role;
+        }
+      } else {
+        unenrolled.push(sub);
+      }
+    });
+
+    return { memberRoleMap: roleMap, unenrolledManagementSubscribers: unenrolled };
+  }, [permissions.isPersonalScopeOnly, managementSubscribers, members]);
+
+  const handleEnrollManagementSubscribers = useCallback(
+    async (params: { monthlyAmount: number; startMonth: string }) => {
+      const result = await enrollManagementSubscribers({
+        monthlyAmount: params.monthlyAmount,
+        startMonth: params.startMonth,
+      });
+      setManagementSubscribers(result.subscribers);
+      if (user) {
+        await loadWorkspaceData(user, false);
+      }
+      if (result.createdCount > 0 || result.linkedCount > 0) {
+        const parts: string[] = [];
+        if (result.createdCount > 0) parts.push(`إدراج ${result.createdCount} كعضو مشترك`);
+        if (result.linkedCount > 0) parts.push(`ربط ${result.linkedCount} بسجل موجود`);
+        showToast(`تم ${parts.join(' و')} بنجاح وإظهارهم في جميع التقارير.`);
+      } else {
+        showToast('جميع حسابات مدير النظام ومشرف الصندوق مدرجة بالفعل ضمن المشتركين.');
+      }
+    },
+    [user, loadWorkspaceData, showToast]
+  );
 
   const scopedPayments = useMemo(() => {
     if (!permissions.isPersonalScopeOnly) return payments;
@@ -1227,6 +1300,7 @@ export default function App() {
               canManageMembers={permissions.canManageMembers}
               canRecordPayments={permissions.canRecordPayments}
               canSendReminders={permissions.canSendReminders}
+              memberRoleMap={memberRoleMap}
               onChangeMonth={setSelectedMonth}
               onQuickMarkPaid={handleQuickMarkPaid}
               onOpenPaymentModal={setPaymentModalEntry}
@@ -1252,6 +1326,9 @@ export default function App() {
                 members={scopedMembers}
                 payments={scopedPayments}
                 canManageMembers={permissions.canManageMembers}
+                memberRoleMap={memberRoleMap}
+                unenrolledManagementSubscribers={unenrolledManagementSubscribers}
+                onEnrollManagementSubscribers={handleEnrollManagementSubscribers}
                 onOpenAddMember={() => {
                   setEditingMember(null);
                   setMemberModalOpen(true);
@@ -1299,6 +1376,10 @@ export default function App() {
                 currentUserName={profile?.fullName || displayUsername}
                 currentUserRole={profile?.role}
                 currentUserPhone={profile?.phone || ''}
+                memberRoleMap={memberRoleMap}
+                unenrolledManagementSubscribers={unenrolledManagementSubscribers}
+                canEnrollManagement={permissions.canManageMembers}
+                onEnrollManagementSubscribers={handleEnrollManagementSubscribers}
                 onNotify={showToast}
               />
             )}

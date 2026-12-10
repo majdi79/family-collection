@@ -22,6 +22,7 @@ import {
   ResolvedMonthEntry,
 } from '../utils/format';
 import { buildPersonalReminderMessage, getWhatsAppUrl } from '../utils/whatsapp';
+import { ManagementRoleBadge, ManagementRoleKey } from './ManagementEnrollmentBanner';
 
 interface LedgerViewProps {
   fund: UserFund;
@@ -38,6 +39,7 @@ interface LedgerViewProps {
   canManageMembers: boolean;
   canRecordPayments: boolean;
   canSendReminders: boolean;
+  memberRoleMap?: Record<string, ManagementRoleKey>;
 }
 
 type StatusFilter = 'all' | PaymentStatus;
@@ -57,6 +59,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
   canManageMembers,
   canRecordPayments,
   canSendReminders,
+  memberRoleMap = {},
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
@@ -362,8 +365,11 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                               onClick={() => onOpenMemberStatement(entry.member)}
                               className="text-right group cursor-pointer"
                             >
-                              <div className="font-semibold text-slate-900 group-hover:text-teal-700 transition-colors">
-                                {entry.member.name}
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-semibold text-slate-900 group-hover:text-teal-700 transition-colors">
+                                  {entry.member.name}
+                                </span>
+                                <ManagementRoleBadge role={memberRoleMap[entry.member.id]} />
                               </div>
                               <div className="text-xs text-slate-500 mt-0.5">
                                 {[
@@ -491,8 +497,11 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                           onClick={() => onOpenMemberStatement(entry.member)}
                           className="text-right min-w-0 flex-1 cursor-pointer"
                         >
-                          <div className="text-base font-bold text-slate-900 truncate">
-                            {entry.member.name}
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-base font-bold text-slate-900 truncate">
+                              {entry.member.name}
+                            </span>
+                            <ManagementRoleBadge role={memberRoleMap[entry.member.id]} />
                           </div>
                           <div className="text-xs text-slate-500 mt-0.5">
                             <span

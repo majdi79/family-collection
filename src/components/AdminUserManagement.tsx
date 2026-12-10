@@ -133,6 +133,8 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
   const [newPassword, setNewPassword] = useState('');
   const [newRole, setNewRole] = useState<UserRole>('member');
   const [newLinkedMemberId, setNewLinkedMemberId] = useState('');
+  const [newAutoEnrollSubscriber, setNewAutoEnrollSubscriber] = useState(true);
+  const [newSubscriberAmount, setNewSubscriberAmount] = useState('10');
   const [newMustChangePassword, setNewMustChangePassword] = useState(true);
   const [creatingUser, setCreatingUser] = useState(false);
 
@@ -287,6 +289,10 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
 
     setCreatingUser(true);
     try {
+      const shouldAutoEnroll =
+        !newLinkedMemberId &&
+        newAutoEnrollSubscriber &&
+        (newRole === 'admin' || newRole === 'supervisor');
       await adminCreateUser({
         fullName,
         phone: normalizedNewPhone,
@@ -294,6 +300,12 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
         role: newRole,
         linkedMemberId: newLinkedMemberId || null,
         mustChangePassword: newMustChangePassword,
+        ...(shouldAutoEnroll
+          ? {
+              autoEnrollSubscriber: true,
+              subscriberMonthlyAmount: Math.max(0, Number(newSubscriberAmount) || 0),
+            }
+          : {}),
       });
       if (newMustChangePassword) {
         setIssuedTempPassword({
@@ -307,9 +319,14 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
       setNewPassword('');
       setNewRole('member');
       setNewLinkedMemberId('');
+      setNewAutoEnrollSubscriber(true);
       setNewMustChangePassword(true);
       setShowCreateForm(false);
-      onNotify('تم إنشاء وتفعيل حساب المستخدم بنجاح.');
+      onNotify(
+        shouldAutoEnroll
+          ? 'تم إنشاء الحساب وإدراجه كعضو مشترك في جميع التقارير بنجاح.'
+          : 'تم إنشاء وتفعيل حساب المستخدم بنجاح.'
+      );
       await loadAdminSecurityData();
       await onDataMutated();
     } catch (err) {
@@ -832,6 +849,33 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
                 />
                 <span>إلزام المستخدم بتغيير كلمة المرور عند أول دخول</span>
               </label>
+
+              {(newRole === 'admin' || newRole === 'supervisor') && !newLinkedMemberId && (
+                <div className="flex flex-wrap items-center gap-2 bg-teal-50/70 border border-teal-200 rounded-lg px-2.5 py-1.5">
+                  <label className="inline-flex items-center gap-1.5 text-xs text-teal-950 font-medium cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={newAutoEnrollSubscriber}
+                      onChange={(e) => setNewAutoEnrollSubscriber(e.target.checked)}
+                      className="rounded border-teal-300 text-teal-700"
+                    />
+                    <span>إدراجه تلقائياً كعضو مشترك في التقارير</span>
+                  </label>
+                  {newAutoEnrollSubscriber && (
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.5"
+                      value={newSubscriberAmount}
+                      onChange={(e) => setNewSubscriberAmount(e.target.value)}
+                      dir="ltr"
+                      title="الاشتراك الشهري (د.ب)"
+                      placeholder="المبلغ"
+                      className="w-20 h-7 px-2 rounded border border-teal-300 bg-white text-xs font-mono tabular-nums text-slate-900"
+                    />
+                  )}
+                </div>
+              )}
             </div>
 
             <button
