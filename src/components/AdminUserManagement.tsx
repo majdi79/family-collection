@@ -759,7 +759,7 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
                 maxLength={FIELD_LIMITS.PASSWORD_MAX}
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="كلمة مرور مؤقتة قوية"
+                placeholder="كلمة مرور مؤقتة (6 خانات على الأقل)"
                 dir="ltr"
                 className="flex-1 min-w-0 h-10 px-3 rounded-lg border border-slate-300 bg-white text-xs font-mono"
               />

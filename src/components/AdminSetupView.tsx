@@ -398,7 +398,7 @@ export const AdminSetupView: React.FC<AdminSetupViewProps> = ({ onGoToLogin }) =
                     htmlFor="setup-password"
                     className="block text-sm font-medium text-slate-700 mb-1.5"
                   >
-                    كلمة المرور القوية
+                    كلمة المرور
                   </label>
                   <div className="relative">
                     <Lock className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -411,7 +411,7 @@ export const AdminSetupView: React.FC<AdminSetupViewProps> = ({ onGoToLogin }) =
                       maxLength={FIELD_LIMITS.PASSWORD_MAX}
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
-                      placeholder="••••••••"
+                      placeholder="••••••"
                       dir="ltr"
                       className="w-full h-11 pr-10 pl-11 rounded-lg border border-slate-300 text-sm text-left text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700"
                     />
@@ -424,38 +424,14 @@ export const AdminSetupView: React.FC<AdminSetupViewProps> = ({ onGoToLogin }) =
                       {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
                   </div>
-                  <div className="mt-2 grid grid-cols-2 gap-1.5 text-[11px]">
+                  <div className="mt-2 text-[11px]">
                     <span
                       className={`inline-flex items-center gap-1 ${
                         passwordStrength.hasMinLength ? 'text-emerald-700 font-medium' : 'text-slate-400'
                       }`}
                     >
                       <Check className="w-3 h-3" />
-                      <span>{FIELD_LIMITS.PASSWORD_MIN} أحرف على الأقل</span>
-                    </span>
-                    <span
-                      className={`inline-flex items-center gap-1 ${
-                        passwordStrength.hasUpper ? 'text-emerald-700 font-medium' : 'text-slate-400'
-                      }`}
-                    >
-                      <Check className="w-3 h-3" />
-                      <span>حرف إنجليزي كبير (A-Z)</span>
-                    </span>
-                    <span
-                      className={`inline-flex items-center gap-1 ${
-                        passwordStrength.hasLower ? 'text-emerald-700 font-medium' : 'text-slate-400'
-                      }`}
-                    >
-                      <Check className="w-3 h-3" />
-                      <span>حرف إنجليزي صغير (a-z)</span>
-                    </span>
-                    <span
-                      className={`inline-flex items-center gap-1 ${
-                        passwordStrength.hasDigit ? 'text-emerald-700 font-medium' : 'text-slate-400'
-                      }`}
-                    >
-                      <Check className="w-3 h-3" />
-                      <span>رقم واحد على الأقل (0-9)</span>
+                      <span>{FIELD_LIMITS.PASSWORD_MIN} خانات على الأقل (أرقام أو حروف)</span>
                     </span>
                   </div>
                 </div>

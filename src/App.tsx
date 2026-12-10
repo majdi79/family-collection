@@ -762,38 +762,14 @@ export default function App() {
                   {showForcedPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
-              <div className="grid grid-cols-2 gap-1.5 pt-1 text-[11px]">
+              <div className="pt-1 text-[11px]">
                 <span
                   className={`inline-flex items-center gap-1 ${
-                    forcedPasswordStrength.hasMinLength ? 'text-emerald-700' : 'text-slate-400'
+                    forcedPasswordStrength.hasMinLength ? 'text-emerald-700 font-medium' : 'text-slate-400'
                   }`}
                 >
                   <Check className="w-3 h-3" />
-                  <span>{FIELD_LIMITS.PASSWORD_MIN} أحرف على الأقل</span>
-                </span>
-                <span
-                  className={`inline-flex items-center gap-1 ${
-                    forcedPasswordStrength.hasUpper ? 'text-emerald-700' : 'text-slate-400'
-                  }`}
-                >
-                  <Check className="w-3 h-3" />
-                  <span>حرف إنجليزي كبير (A-Z)</span>
-                </span>
-                <span
-                  className={`inline-flex items-center gap-1 ${
-                    forcedPasswordStrength.hasLower ? 'text-emerald-700' : 'text-slate-400'
-                  }`}
-                >
-                  <Check className="w-3 h-3" />
-                  <span>حرف إنجليزي صغير (a-z)</span>
-                </span>
-                <span
-                  className={`inline-flex items-center gap-1 ${
-                    forcedPasswordStrength.hasDigit ? 'text-emerald-700' : 'text-slate-400'
-                  }`}
-                >
-                  <Check className="w-3 h-3" />
-                  <span>رقم واحد على الأقل</span>
+                  <span>{FIELD_LIMITS.PASSWORD_MIN} خانات على الأقل (أرقام أو حروف)</span>
                 </span>
               </div>
             </div>

@@ -761,34 +761,13 @@ export const LoginView: React.FC<LoginViewProps> = ({
                     </div>
 
                     {mode === 'register' && (
-                      <div className="mt-2 grid grid-cols-2 gap-1.5 text-[11px]">
+                      <div className="mt-2 text-[11px]">
                         <span
                           className={
                             passwordStrength.hasMinLength ? 'text-emerald-700 font-medium' : 'text-slate-500'
                           }
                         >
-                          {passwordStrength.hasMinLength ? '✓' : '•'} 8 أحرف على الأقل
-                        </span>
-                        <span
-                          className={
-                            passwordStrength.hasUpper ? 'text-emerald-700 font-medium' : 'text-slate-500'
-                          }
-                        >
-                          {passwordStrength.hasUpper ? '✓' : '•'} حرف كبير (A-Z)
-                        </span>
-                        <span
-                          className={
-                            passwordStrength.hasLower ? 'text-emerald-700 font-medium' : 'text-slate-500'
-                          }
-                        >
-                          {passwordStrength.hasLower ? '✓' : '•'} حرف صغير (a-z)
-                        </span>
-                        <span
-                          className={
-                            passwordStrength.hasDigit ? 'text-emerald-700 font-medium' : 'text-slate-500'
-                          }
-                        >
-                          {passwordStrength.hasDigit ? '✓' : '•'} رقم واحد (0-9)
+                          {passwordStrength.hasMinLength ? '✓' : '•'} {FIELD_LIMITS.PASSWORD_MIN} خانات على الأقل (أرقام أو حروف)
                         </span>
                       </div>
                     )}

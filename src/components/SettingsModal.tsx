@@ -589,11 +589,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-medium text-slate-600 mb-1">
-                      كلمة المرور الجديدة (8+ أحرف، A-z، رقم)
+                      كلمة المرور الجديدة ({FIELD_LIMITS.PASSWORD_MIN} خانات على الأقل — أرقام أو حروف)
                     </label>
                     <input
                       type="password"
                       autoComplete="new-password"
+                      minLength={FIELD_LIMITS.PASSWORD_MIN}
+                      maxLength={FIELD_LIMITS.PASSWORD_MAX}
                       value={newPassword}
                       onChange={(e) => setNewPassword(e.target.value)}
                       dir="ltr"

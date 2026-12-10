@@ -159,19 +159,16 @@ export interface PasswordStrengthReport {
 }
 
 export function checkStrongPassword(password: string): PasswordStrengthReport {
-  const hasMinLength = password.length >= 8 && password.length <= 128;
+  const hasMinLength = password.length >= 6 && password.length <= 128;
   const hasUpper = /[A-Z]/.test(password);
   const hasLower = /[a-z]/.test(password);
   const hasDigit = /[0-9]/.test(password);
 
   let errorMessage: string | null = null;
-  if (password.length < 8) {
-    errorMessage = 'كلمة المرور يجب أن تتكون من 8 أحرف على الأقل.';
+  if (password.length < 6) {
+    errorMessage = 'كلمة المرور يجب أن تتكون من 6 خانات على الأقل (أرقام أو حروف).';
   } else if (password.length > 128) {
-    errorMessage = 'كلمة المرور طويلة جداً (الحد الأقصى 128 حرفاً).';
-  } else if (!hasUpper || !hasLower || !hasDigit) {
-    errorMessage =
-      'كلمة المرور يجب أن تحتوي على حرف إنجليزي كبير (A-Z)، وحرف صغير (a-z)، ورقم واحد على الأقل.';
+    errorMessage = 'كلمة المرور طويلة جداً (الحد الأقصى 128 خانة).';
   }
 
   return {

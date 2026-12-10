@@ -145,7 +145,7 @@ export function mapAuthErrorToArabic(err: unknown): AuthActionError {
   }
   if (lower.includes('password should be at least') || lower.includes('weak password')) {
     return {
-      message: `كلمة المرور ضعيفة. يجب أن تتكون من ${FIELD_LIMITS.PASSWORD_MIN} أحرف على الأقل وتتضمن حرفاً كبيراً وحرفاً صغيراً ورقماً.`,
+      message: `كلمة المرور يجب أن تتكون من ${FIELD_LIMITS.PASSWORD_MIN} خانات على الأقل (أرقام أو حروف).`,
     };
   }
   if (lower.includes('rate limit') || lower.includes('too many requests')) {

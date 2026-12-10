@@ -236,14 +236,11 @@ function identifierToAuthEmail(identifier: string): string {
 }
 
 function validateStrongPasswordServer(password: string): string | null {
-  if (password.length < 8) {
-    return 'كلمة المرور يجب أن تتكون من 8 أحرف على الأقل.';
+  if (password.length < 6) {
+    return 'كلمة المرور يجب أن تتكون من 6 خانات على الأقل (أرقام أو حروف).';
   }
   if (password.length > 128) {
-    return 'كلمة المرور طويلة جداً (الحد الأقصى 128 حرفاً).';
-  }
-  if (!/[A-Z]/.test(password) || !/[a-z]/.test(password) || !/[0-9]/.test(password)) {
-    return 'كلمة المرور يجب أن تحتوي على حرف إنجليزي كبير (A-Z)، وحرف صغير (a-z)، ورقم واحد على الأقل.';
+    return 'كلمة المرور طويلة جداً (الحد الأقصى 128 خانة).';
   }
   return null;
 }
