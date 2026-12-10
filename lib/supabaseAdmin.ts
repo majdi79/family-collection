@@ -1612,7 +1612,7 @@ export async function handleCreateUser(
         approved_at: nowIso,
         status_reason: '',
         must_change_password: mustChangePassword,
-        linked_member_id: role === 'member' ? linkedMemberId : null,
+        linked_member_id: linkedMemberId,
       },
       { onConflict: 'id' }
     )
@@ -1695,9 +1695,6 @@ export async function handleUpdateUser(
     } else {
       nextLinkedMemberId = null;
     }
-  }
-  if (nextRole !== 'member') {
-    nextLinkedMemberId = null;
   }
 
   let nextPhone = target.phone || '';

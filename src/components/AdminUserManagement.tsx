@@ -292,7 +292,7 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
         phone: normalizedNewPhone,
         password: newPassword,
         role: newRole,
-        linkedMemberId: newRole === 'member' && newLinkedMemberId ? newLinkedMemberId : null,
+        linkedMemberId: newLinkedMemberId || null,
         mustChangePassword: newMustChangePassword,
       });
       if (newMustChangePassword) {
@@ -324,8 +324,7 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
     setActingUserId(target.id);
     try {
       const assignedRole = approvalRoles[target.id] || 'member';
-      const linkedMemberId =
-        assignedRole === 'member' ? approvalMembers[target.id] || target.linkedMemberId || null : null;
+      const linkedMemberId = approvalMembers[target.id] || target.linkedMemberId || null;
       await adminUpdateUser({
         userId: target.id,
         role: assignedRole,
@@ -379,7 +378,7 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
         accountStatus: target.accountStatus,
         fullName: target.fullName,
         phone: target.phone,
-        linkedMemberId: role === 'member' ? target.linkedMemberId ?? null : null,
+        linkedMemberId: target.linkedMemberId ?? null,
         statusReason: target.statusReason,
       });
       onNotify(`تم تحديث صلاحية ${target.fullName || target.username} إلى ${ROLE_LABELS[role]}.`);
@@ -452,8 +451,7 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
         accountStatus: editingUser.accountStatus,
         fullName: trimmedName,
         phone: normalizedEditPhone,
-        linkedMemberId:
-          editingUser.role === 'member' ? editLinkedMemberId || null : null,
+        linkedMemberId: editLinkedMemberId || null,
         statusReason: editingUser.statusReason,
       });
       setEditingUser(null);
@@ -809,20 +807,22 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
 
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-3">
-              {newRole === 'member' && (
-                <select
-                  value={newLinkedMemberId}
-                  onChange={(e) => setNewLinkedMemberId(e.target.value)}
-                  className="h-9 px-3 rounded-lg border border-slate-300 bg-white text-xs"
-                >
-                  <option value="">اختر سجل عضو العائلة المعتمد (مطلوب لعرض السجلات)</option>
-                  {members.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.name} {m.phone ? `(${m.phone})` : ''}
-                    </option>
-                  ))}
-                </select>
-              )}
+              <select
+                value={newLinkedMemberId}
+                onChange={(e) => setNewLinkedMemberId(e.target.value)}
+                className="h-9 px-3 rounded-lg border border-slate-300 bg-white text-xs"
+              >
+                <option value="">
+                  {newRole === 'member'
+                    ? 'اختر سجل عضو العائلة المعتمد (مطلوب لعرض السجلات)'
+                    : 'ربط بسجل الاشتراك الشخصي (اختياري — لإصدار تقاريره كمشترك)'}
+                </option>
+                {members.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name} {m.phone ? `(${m.phone})` : ''}
+                  </option>
+                ))}
+              </select>
               <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
                 <input
                   type="checkbox"
@@ -914,27 +914,29 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
                       ))}
                     </select>
 
-                    {chosenRole === 'member' && (
-                      <select
-                        aria-label="ربط بسجل عضو عائلة"
-                        value={approvalMembers[pending.id] || ''}
-                        disabled={busy}
-                        onChange={(e) =>
-                          setApprovalMembers((prev) => ({
-                            ...prev,
-                            [pending.id]: e.target.value,
-                          }))
-                        }
-                        className="h-9 px-2.5 rounded-lg border border-slate-300 bg-white text-xs max-w-[190px]"
-                      >
-                        <option value="">بدون ربط (اختر سجل العضو)</option>
-                        {members.map((m) => (
-                          <option key={m.id} value={m.id}>
-                            {m.name}
-                          </option>
-                        ))}
-                      </select>
-                    )}
+                    <select
+                      aria-label="ربط بسجل عضو عائلة"
+                      value={approvalMembers[pending.id] || ''}
+                      disabled={busy}
+                      onChange={(e) =>
+                        setApprovalMembers((prev) => ({
+                          ...prev,
+                          [pending.id]: e.target.value,
+                        }))
+                      }
+                      className="h-9 px-2.5 rounded-lg border border-slate-300 bg-white text-xs max-w-[200px]"
+                    >
+                      <option value="">
+                        {chosenRole === 'member'
+                          ? 'بدون ربط (اختر سجل العضو)'
+                          : 'ربط كمشترك (اختياري)'}
+                      </option>
+                      {members.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.name}
+                        </option>
+                      ))}
+                    </select>
 
                     <input
                       type="text"
@@ -1015,28 +1017,22 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
               dir="ltr"
               className="h-10 px-3 rounded-lg border border-slate-300 bg-white text-xs font-mono"
             />
-            {editingUser.role === 'member' ? (
-              <select
-                value={editLinkedMemberId}
-                onChange={(e) => setEditLinkedMemberId(e.target.value)}
-                className="h-10 px-3 rounded-lg border border-slate-300 bg-white text-xs"
-              >
-                <option value="">بدون ربط (لن يرى سجلات حتى يُربط)</option>
-                {members.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <button
-                type="submit"
-                disabled={savingEdit}
-                className="h-10 px-4 bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white text-xs font-semibold rounded-lg cursor-pointer"
-              >
-                {savingEdit ? 'جارٍ الحفظ...' : 'حفظ التعديلات'}
-              </button>
-            )}
+            <select
+              value={editLinkedMemberId}
+              onChange={(e) => setEditLinkedMemberId(e.target.value)}
+              className="h-10 px-3 rounded-lg border border-slate-300 bg-white text-xs"
+            >
+              <option value="">
+                {editingUser.role === 'member'
+                  ? 'بدون ربط (لن يرى سجلات حتى يُربط)'
+                  : 'بدون ربط بسجل اشتراك شخصي (اختياري)'}
+              </option>
+              {members.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name}
+                </option>
+              ))}
+            </select>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
             <span className={isEditPhoneValid ? 'text-teal-700' : 'text-amber-700'}>
@@ -1044,15 +1040,13 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
                 ? `سيتم تحديث رقم الدخول إلى: ${normalizedEditPhone}`
                 : 'يرجى إدخال 8 أرقام بحرينية صحيحة.'}
             </span>
-            {editingUser.role === 'member' && (
-              <button
-                type="submit"
-                disabled={savingEdit}
-                className="h-9 px-4 bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white text-xs font-semibold rounded-lg cursor-pointer"
-              >
-                {savingEdit ? 'جارٍ الحفظ...' : 'حفظ التعديلات'}
-              </button>
-            )}
+            <button
+              type="submit"
+              disabled={savingEdit}
+              className="h-9 px-4 bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white text-xs font-semibold rounded-lg cursor-pointer"
+            >
+              {savingEdit ? 'جارٍ الحفظ...' : 'حفظ التعديلات'}
+            </button>
           </div>
         </form>
       )}
@@ -1205,7 +1199,7 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
                       <div className="text-xs font-mono text-slate-500 mt-0.5" dir="ltr">
                         {u.phone || u.username}
                       </div>
-                      {u.role === 'member' && (
+                      {u.role === 'member' ? (
                         <div className="text-[11px] text-slate-500 mt-0.5">
                           السجل المرتبط:{' '}
                           {linkedMemberName ? (
@@ -1216,7 +1210,16 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
                             </span>
                           )}
                         </div>
-                      )}
+                      ) : linkedMemberName ? (
+                        <div className="text-[11px] text-slate-500 mt-0.5">
+                          سجل الاشتراك الشخصي:{' '}
+                          <span className="font-medium text-teal-800">{linkedMemberName}</span>
+                        </div>
+                      ) : (u.role === 'admin' || u.role === 'supervisor') ? (
+                        <div className="text-[11px] text-slate-400 mt-0.5">
+                          غير مربوط بسجل مشترك بعد (يمكن الربط من زر التعديل)
+                        </div>
+                      ) : null}
                     </td>
 
                     <td className="px-3 py-3">

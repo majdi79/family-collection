@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Check, Copy, FileSpreadsheet, MessageCircle, Printer, Search } from 'lucide-react';
-import { ActivityLogEntry, FamilyMember, MonthlyPayment, UserFund } from '../types';
+import { Check, Copy, FileSpreadsheet, MessageCircle, Printer, Search, UserCheck } from 'lucide-react';
+import { ActivityLogEntry, FamilyMember, MonthlyPayment, UserFund, UserRole } from '../types';
 import {
   addMonths,
   formatAmount,
@@ -21,6 +21,7 @@ import {
   getWhatsAppUrl,
   GroupPeriodMemberSummary,
 } from '../utils/whatsapp';
+import { ROLE_LABELS } from '../utils/permissions';
 import type { AdminWhatsAppContact } from '../supabase';
 import { ContactManagementButtons } from './ContactManagementButtons';
 import { DetailedReportSection, DetailedStatusFilter } from './DetailedReportSection';
@@ -38,10 +39,12 @@ interface ReportsViewProps {
   linkedMemberId?: string | null;
   adminContact?: AdminWhatsAppContact | null;
   currentUserName?: string;
+  currentUserRole?: UserRole;
+  currentUserPhone?: string;
   onNotify: (msg: string) => void;
 }
 
-type ReportMode = 'monthly' | 'period' | 'individual' | 'detailed';
+type ReportMode = 'monthly' | 'period' | 'individual' | 'detailed' | 'my-report';
 
 export const ReportsView: React.FC<ReportsViewProps> = ({
   fund,
@@ -56,11 +59,15 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   linkedMemberId = null,
   adminContact = null,
   currentUserName = '',
+  currentUserRole,
+  currentUserPhone = '',
   onNotify,
 }) => {
   const personalOnly = isPersonalScopeOnly || !canViewGroupReports;
   const currentMonth = getCurrentMonthKey();
   const [mode, setMode] = useState<ReportMode>(personalOnly ? 'individual' : 'monthly');
+  const [myReportStyle, setMyReportStyle] = useState<'summary' | 'detailed'>('detailed');
+  const [manualOwnMemberId, setManualOwnMemberId] = useState<string>('');
   const [singleMonth, setSingleMonth] = useState(selectedMonth);
   const [fromMonth, setFromMonth] = useState(addMonths(selectedMonth, -2));
   const [toMonth, setToMonth] = useState(selectedMonth);
@@ -80,6 +87,30 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       ? 'detailed'
       : 'individual'
     : mode;
+
+  // Identify the logged-in user's own subscribing member record.
+  // For 'member' role (personalOnly), strictly linkedMemberId only.
+  // For admin/supervisor/viewer, uses linkedMemberId first, then exact phone match as convenience.
+  const ownSubscribedMember = useMemo(() => {
+    if (linkedMemberId) {
+      return members.find((m) => m.id === linkedMemberId) || null;
+    }
+    if (!personalOnly && currentUserPhone) {
+      const myDigits = sanitizePhoneForWhatsApp(currentUserPhone);
+      if (myDigits.length >= 7) {
+        return (
+          members.find((m) => sanitizePhoneForWhatsApp(m.phone) === myDigits) || null
+        );
+      }
+    }
+    return null;
+  }, [linkedMemberId, personalOnly, currentUserPhone, members]);
+
+  const ownMatchedByPhoneOnly = !personalOnly && !linkedMemberId && Boolean(ownSubscribedMember);
+  const isMyReportMode = !personalOnly && effectiveMode === 'my-report';
+  const showMyReportTab =
+    !personalOnly &&
+    (currentUserRole === 'admin' || currentUserRole === 'supervisor' || Boolean(ownSubscribedMember));
 
   useEffect(() => {
     setSingleMonth(selectedMonth);
@@ -155,14 +186,36 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     return rows;
   }, [personalOnly, members, rangeMonths, paymentLookup]);
 
-  // Individual report rows (strictly locked to linkedMemberId when personalOnly is true)
+  // Individual / My-Report selected member (strictly locked to linkedMemberId when personalOnly is true)
   const selectedMember = useMemo(() => {
     if (personalOnly) {
       if (!linkedMemberId) return null;
       return members.find((m) => m.id === linkedMemberId) || null;
     }
+    if (isMyReportMode) {
+      if (ownSubscribedMember) return ownSubscribedMember;
+      if (manualOwnMemberId) {
+        return members.find((m) => m.id === manualOwnMemberId) || null;
+      }
+      return null;
+    }
     return members.find((m) => m.id === selectedMemberId) || null;
-  }, [personalOnly, linkedMemberId, members, selectedMemberId]);
+  }, [
+    personalOnly,
+    linkedMemberId,
+    isMyReportMode,
+    ownSubscribedMember,
+    manualOwnMemberId,
+    members,
+    selectedMemberId,
+  ]);
+
+  const isRenderingPersonalDetailed =
+    (personalOnly && effectiveMode === 'detailed') ||
+    (isMyReportMode && myReportStyle === 'detailed');
+  const isRenderingDetailedView = effectiveMode === 'detailed' || isRenderingPersonalDetailed;
+  const isIndividualScope =
+    effectiveMode === 'individual' || isMyReportMode || personalOnly;
 
   const individualEntries = useMemo(() => {
     if (!selectedMember) return [];
@@ -184,7 +237,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   }, [selectedMember, rangeMonths, paymentLookup]);
 
   const earliestStartMonth = useMemo(() => {
-    if (personalOnly) {
+    if (personalOnly || isMyReportMode) {
       return selectedMember?.startMonth || currentMonth;
     }
     const validStarts = members
@@ -192,12 +245,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       .filter((m) => typeof m === 'string' && /^\d{4}-\d{2}$/.test(m))
       .sort();
     return validStarts[0] || currentMonth;
-  }, [personalOnly, selectedMember, members, currentMonth]);
+  }, [personalOnly, isMyReportMode, selectedMember, members, currentMonth]);
 
-  // Detailed Report Entries (strictly isolated to selectedMember when personalOnly is true)
+  // Detailed Report Entries (strictly isolated to selectedMember when personalOnly or my-report)
   const detailedEntries = useMemo(() => {
     const normalizedQuery = detailedSearchQuery.trim().toLowerCase();
-    if (personalOnly) {
+    if (personalOnly || isMyReportMode) {
       if (!selectedMember) return [];
       return individualEntries.filter((entry) => {
         if (detailedStatusFilter !== 'all' && entry.status !== detailedStatusFilter) return false;
@@ -231,6 +284,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     return rows;
   }, [
     personalOnly,
+    isMyReportMode,
     selectedMember,
     individualEntries,
     members,
@@ -242,7 +296,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   ]);
 
   const detailedMonthSummaries: DetailedMonthSummary[] = useMemo(() => {
-    if (personalOnly) return [];
+    if (personalOnly || isMyReportMode) return [];
     const summaries: DetailedMonthSummary[] = [];
     rangeMonths.forEach((mKey) => {
       const mEntries = detailedEntries.filter((e) => e.monthKey === mKey);
@@ -264,10 +318,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       });
     });
     return summaries;
-  }, [personalOnly, rangeMonths, detailedEntries]);
+  }, [personalOnly, isMyReportMode, rangeMonths, detailedEntries]);
 
   const detailedMemberSummaries: GroupPeriodMemberSummary[] = useMemo(() => {
-    if (personalOnly) return [];
+    if (personalOnly || isMyReportMode) return [];
     const map = new Map<string, GroupPeriodMemberSummary>();
     detailedEntries.forEach((entry) => {
       const existing = map.get(entry.member.id);
@@ -289,16 +343,16 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       }
     });
     return Array.from(map.values());
-  }, [personalOnly, detailedEntries]);
+  }, [personalOnly, isMyReportMode, detailedEntries]);
 
   const detailedMemberFilterLabel = useMemo(() => {
-    if (personalOnly) return selectedMember?.name || '';
+    if (personalOnly || isMyReportMode) return selectedMember?.name || '';
     if (detailedMemberFilterId === 'all') return 'جميع الأفراد';
     return members.find((m) => m.id === detailedMemberFilterId)?.name || 'فرد محدد';
-  }, [personalOnly, selectedMember, detailedMemberFilterId, members]);
+  }, [personalOnly, isMyReportMode, selectedMember, detailedMemberFilterId, members]);
 
   const totals = useMemo(() => {
-    if (effectiveMode === 'individual') {
+    if (isIndividualScope) {
       const expected = individualEntries.reduce((s, e) => s + e.expectedAmount, 0);
       const paid = individualEntries.reduce((s, e) => s + e.paidAmount, 0);
       const remaining = individualEntries.reduce((s, e) => s + e.remainingAmount, 0);
@@ -310,9 +364,20 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     const remaining = groupMemberSummaries.reduce((s, r) => s + r.remainingTotal, 0);
     const rate = expected > 0 ? Math.min(100, Math.round((paid / expected) * 100)) : 0;
     return { expected, paid, remaining, rate };
-  }, [effectiveMode, individualEntries, groupMemberSummaries]);
+  }, [isIndividualScope, individualEntries, groupMemberSummaries]);
 
   const whatsappText = useMemo(() => {
+    if (isMyReportMode) {
+      if (!selectedMember) return '';
+      return buildIndividualReportMessage({
+        fundName: fund.fundName,
+        member: selectedMember,
+        fromMonth: effectiveFrom,
+        toMonth: effectiveTo,
+        entries: myReportStyle === 'detailed' ? detailedEntries : individualEntries,
+        currency: fund.currency,
+      });
+    }
     if (effectiveMode === 'detailed') {
       if (personalOnly) return '';
       return buildDetailedReportMessage({
@@ -348,6 +413,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       includeUnpaidList,
     });
   }, [
+    isMyReportMode,
+    myReportStyle,
     effectiveMode,
     personalOnly,
     selectedMember,
@@ -356,6 +423,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     effectiveFrom,
     effectiveTo,
     individualEntries,
+    detailedEntries,
     groupMemberSummaries,
     detailedMonthSummaries,
     detailedMemberSummaries,
@@ -366,12 +434,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   ]);
 
   const whatsappUrl =
-    effectiveMode === 'individual' && selectedMember
+    (effectiveMode === 'individual' || isMyReportMode) && selectedMember
       ? getWhatsAppUrl(whatsappText, selectedMember.phone)
       : getWhatsAppUrl(whatsappText);
 
   const hasPersonalPhone =
-    effectiveMode === 'individual' &&
+    (effectiveMode === 'individual' || isMyReportMode) &&
     selectedMember &&
     sanitizePhoneForWhatsApp(selectedMember.phone).length >= 7;
 
@@ -458,6 +526,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   { id: 'period', label: 'تقرير لفترة محددة' },
                   { id: 'individual', label: 'تقرير فردي' },
                   { id: 'detailed', label: 'تقرير مفصل' },
+                  ...(showMyReportTab
+                    ? [{ id: 'my-report' as const, label: 'تقريري الشخصي' }]
+                    : []),
                 ] as const
               ).map((tab) => (
                 <button
@@ -533,7 +604,51 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           )}
         </div>
 
-        <div className={`grid grid-cols-1 gap-3 ${effectiveMode === 'detailed' ? 'sm:grid-cols-2 lg:grid-cols-4' : 'sm:grid-cols-3'}`}>
+        {/* Admin / Supervisor Personal Subscriber Header */}
+        {isMyReportMode && (
+          <div className="bg-teal-50/70 border border-teal-200 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <div className="text-xs sm:text-sm font-bold text-teal-950 flex items-center gap-1.5">
+                <UserCheck className="w-4 h-4 text-teal-700 shrink-0" />
+                <span>
+                  تقريري الشخصي كعضو مشترك
+                  {currentUserRole ? ` (${ROLE_LABELS[currentUserRole]})` : ''}
+                  {selectedMember ? ` — ${selectedMember.name}` : ''}
+                </span>
+              </div>
+              <p className="text-[11px] text-teal-900/80">
+                {ownMatchedByPhoneOnly
+                  ? 'تم التعرف على سجل اشتراكك تلقائياً عبر رقم الجوال؛ يمكنك ربطه بشكل دائم من لوحة إدارة المستخدمين.'
+                  : !ownSubscribedMember
+                    ? 'اختر سجل اشتراكك من القائمة أدناه لإصدار تقريرك فوراً، أو اربطه بشكل دائم من لوحة إدارة المستخدمين.'
+                    : 'سجل اشتراكك الشخصي مربوط بحسابك ويمكنك طباعته أو تصديره إلى Excel.'}
+              </p>
+            </div>
+            <div className="inline-flex items-center gap-1 p-1 bg-white border border-teal-200 rounded-lg self-start shrink-0">
+              {(
+                [
+                  { id: 'detailed', label: 'تقرير مفصل' },
+                  { id: 'summary', label: 'ملخص' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setMyReportStyle(opt.id)}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                    myReportStyle === opt.id
+                      ? 'bg-teal-700 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className={`grid grid-cols-1 gap-3 ${isRenderingDetailedView ? 'sm:grid-cols-2 lg:grid-cols-4' : 'sm:grid-cols-3'}`}>
           {effectiveMode === 'monthly' ? (
             <div>
               <label className="block text-xs font-medium text-slate-500 mb-1">الشهر المطلوب</label>
@@ -576,6 +691,26 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             </>
           )}
 
+          {isMyReportMode && !ownSubscribedMember && (
+            <div>
+              <label className="block text-xs font-medium text-slate-500 mb-1">
+                اختر سجل اشتراكك الشخصي
+              </label>
+              <select
+                value={manualOwnMemberId}
+                onChange={(e) => setManualOwnMemberId(e.target.value)}
+                className="w-full h-11 px-3 rounded-lg border border-slate-300 text-sm text-slate-900 bg-white"
+              >
+                <option value="">اختر اسمك من قائمة أفراد العائلة...</option>
+                {members.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name} ({formatAmount(m.monthlyAmount, fund.currency)})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           {effectiveMode === 'individual' && !personalOnly && (
             <div>
               <label className="block text-xs font-medium text-slate-500 mb-1">اختر الفرد</label>
@@ -586,7 +721,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               >
                 {members.map((m) => (
                   <option key={m.id} value={m.id}>
-                    {m.name} ({formatAmount(m.monthlyAmount, fund.currency)})
+                    {m.name}
+                    {ownSubscribedMember?.id === m.id ? ' — (حسابي الشخصي)' : ''} (
+                    {formatAmount(m.monthlyAmount, fund.currency)})
                   </option>
                 ))}
               </select>
@@ -604,14 +741,16 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 <option value="all">جميع الأفراد ({members.length})</option>
                 {members.map((m) => (
                   <option key={m.id} value={m.id}>
-                    {m.name} ({formatAmount(m.monthlyAmount, fund.currency)})
+                    {m.name}
+                    {ownSubscribedMember?.id === m.id ? ' — (حسابي الشخصي)' : ''} (
+                    {formatAmount(m.monthlyAmount, fund.currency)})
                   </option>
                 ))}
               </select>
             </div>
           )}
 
-          {effectiveMode === 'detailed' && (
+          {isRenderingDetailedView && (
             <div>
               <label className="block text-xs font-medium text-slate-500 mb-1">حالة الدفع</label>
               <select
@@ -628,7 +767,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           )}
         </div>
 
-        {effectiveMode === 'detailed' && (
+        {isRenderingDetailedView && (
           <div className="relative">
             <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
@@ -636,7 +775,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               value={detailedSearchQuery}
               onChange={(e) => setDetailedSearchQuery(e.target.value)}
               placeholder={
-                personalOnly
+                personalOnly || isMyReportMode
                   ? 'ابحث بالشهر أو الملاحظة أو التاريخ...'
                   : 'ابحث باسم الفرد أو صلة القرابة أو الملاحظة أو الشهر...'
               }
@@ -646,10 +785,20 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         )}
       </div>
 
-      {effectiveMode === 'detailed' ? (
+      {isMyReportMode && !selectedMember ? (
+        <div className="bg-white border border-slate-200 rounded-xl px-6 py-12 text-center space-y-2">
+          <h3 className="text-base font-bold font-display text-slate-900">
+            اختر سجل اشتراكك الشخصي لإصدار التقرير
+          </h3>
+          <p className="text-xs sm:text-sm text-slate-600 max-w-md mx-auto leading-relaxed">
+            لم يتم ربط حسابك بسجل مشترك حتى الآن. اختر اسمك من القائمة أعلاه لإصدار تقريرك فوراً،
+            أو أضف نفسك في تبويب «أفراد العائلة» ثم اربط حسابك من «الإدارة والسجل ← إدارة المستخدمين».
+          </p>
+        </div>
+      ) : isRenderingDetailedView ? (
         <DetailedReportSection
           fund={fund}
-          personalOnly={personalOnly}
+          personalOnly={personalOnly || isMyReportMode}
           selectedMember={selectedMember}
           fromMonth={effectiveFrom}
           toMonth={effectiveTo}
@@ -671,7 +820,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           onExportExcel={async () => {
             setExportingExcel(true);
             try {
-              if (personalOnly) {
+              if (personalOnly || isMyReportMode) {
                 if (!selectedMember) {
                   onNotify('لا يوجد سجل مربوط لتصديره.');
                   return;
@@ -713,8 +862,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl overflow-hidden print-container">
           <div className="px-5 py-4 border-b border-slate-200">
             <h3 className="text-lg font-bold font-display text-slate-900">
-              {effectiveMode === 'individual' && selectedMember
-                ? personalOnly
+              {isIndividualScope && selectedMember
+                ? personalOnly || isMyReportMode
                   ? `تقريري الشخصي — ${selectedMember.name}`
                   : `تقرير فردي — ${selectedMember.name}`
                 : `تقرير ${fund.fundName}`}
@@ -755,10 +904,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           </div>
 
           {/* Report Breakdown Table */}
-          {effectiveMode === 'individual' ? (
+          {isIndividualScope ? (
             individualEntries.length === 0 ? (
               <div className="p-8 text-center text-sm text-slate-500">
-                {personalOnly
+                {personalOnly || isMyReportMode
                   ? 'لا توجد اشتراكات مستحقة في سجلك خلال الفترة المحددة.'
                   : 'لا توجد اشتراكات مستحقة لهذا الفرد خلال الفترة المحددة.'}
               </div>
@@ -867,12 +1016,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             <>
               <div>
                 <h3 className="text-base font-bold font-display text-slate-900">
-                  {effectiveMode === 'individual'
+                  {isIndividualScope
                     ? 'مشاركة التقرير الشخصي عبر واتساب'
                     : 'مشاركة التقرير عبر واتساب'}
                 </h3>
                 <p className="text-xs text-slate-500 mt-1">
-                  {effectiveMode === 'individual' && selectedMember
+                  {isIndividualScope && selectedMember
                     ? hasPersonalPhone
                       ? `سيتم توجيه التقرير مباشرة إلى رقم واتساب ${selectedMember.name}.`
                       : 'لا يوجد رقم واتساب مسجل لهذا الفرد — سيُفتح واتساب لاختيار جهة الاتصال.'
@@ -880,7 +1029,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 </p>
               </div>
 
-              {effectiveMode !== 'individual' && !personalOnly && (
+              {!isIndividualScope && (
                 <div className="flex flex-wrap items-center gap-4 text-xs text-slate-700">
                   <label className="inline-flex items-center gap-2 cursor-pointer">
                     <input
@@ -929,7 +1078,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 >
                   <MessageCircle className="w-4 h-4 shrink-0" />
                   <span>
-                    {effectiveMode === 'individual' && hasPersonalPhone
+                    {isIndividualScope && hasPersonalPhone
                       ? 'إرسال شخصي عبر واتساب'
                       : 'مشاركة التقرير عبر واتساب'}
                   </span>
@@ -960,11 +1109,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             {canExportExcel && (
               <button
                 type="button"
-                disabled={exportingExcel || (personalOnly && !selectedMember)}
+                disabled={exportingExcel || ((personalOnly || isMyReportMode) && !selectedMember)}
                 onClick={async () => {
                   setExportingExcel(true);
                   try {
-                    if (personalOnly || (effectiveMode === 'individual' && selectedMember)) {
+                    if (personalOnly || (isIndividualScope && selectedMember)) {
                       if (!selectedMember) {
                         onNotify('لا يوجد سجل مربوط لتصديره.');
                         return;
@@ -978,7 +1127,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                         toMonth: effectiveTo,
                       });
                       onNotify(
-                        personalOnly
+                        personalOnly || isMyReportMode
                           ? 'تم تصدير سجلك الشخصي إلى Excel بنجاح.'
                           : `تم تصدير سجل ${selectedMember.name} إلى Excel بنجاح.`
                       );
@@ -1005,7 +1154,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 <span>
                   {exportingExcel
                     ? 'جارٍ تجهيز ملف Excel...'
-                    : personalOnly
+                    : personalOnly || isMyReportMode
                       ? 'تصدير سجلي الشخصي إلى Excel (.xls)'
                       : effectiveMode === 'individual' && selectedMember
                         ? `تصدير سجل ${selectedMember.name} إلى Excel (.xls)`

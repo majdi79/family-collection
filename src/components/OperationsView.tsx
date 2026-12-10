@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useState } from 'react';
+import React, { lazy, Suspense, useMemo, useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -28,6 +28,7 @@ import {
   UserProfile,
 } from '../types';
 import { ROLE_LABELS, RolePermissions } from '../utils/permissions';
+import { sanitizePhoneForWhatsApp } from '../utils/format';
 
 const AdminUserManagement = lazy(() =>
   import('./AdminUserManagement').then((m) => ({ default: m.AdminUserManagement }))
@@ -88,11 +89,25 @@ export const OperationsView: React.FC<OperationsViewProps> = ({
   // Backup / Restore / Migration state
   const [backingUp, setBackingUp] = useState(false);
   const [exportingExcel, setExportingExcel] = useState(false);
+  const [exportingOwnExcel, setExportingOwnExcel] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [migrating, setMigrating] = useState(false);
   const [opError, setOpError] = useState<string | null>(null);
   const [opSuccess, setOpSuccess] = useState<string | null>(null);
   const [legacyScan, setLegacyScan] = useState(() => scanLegacyLocalStorageData());
+
+  const ownSubscribedMember = useMemo(() => {
+    if (currentProfile?.linkedMemberId) {
+      return members.find((m) => m.id === currentProfile.linkedMemberId) || null;
+    }
+    if (!permissions.isPersonalScopeOnly && currentProfile?.phone) {
+      const myDigits = sanitizePhoneForWhatsApp(currentProfile.phone);
+      if (myDigits.length >= 7) {
+        return members.find((m) => sanitizePhoneForWhatsApp(m.phone) === myDigits) || null;
+      }
+    }
+    return null;
+  }, [currentProfile?.linkedMemberId, currentProfile?.phone, permissions.isPersonalScopeOnly, members]);
 
   const handleExportBackup = async () => {
     setOpError(null);
@@ -290,6 +305,43 @@ export const OperationsView: React.FC<OperationsViewProps> = ({
               </span>
             </button>
           )}
+
+          {permissions.canExportExcel &&
+            !permissions.isPersonalScopeOnly &&
+            permissions.canExportAllRecords &&
+            ownSubscribedMember && (
+              <button
+                type="button"
+                disabled={exportingOwnExcel}
+                onClick={async () => {
+                  setExportingOwnExcel(true);
+                  setOpError(null);
+                  try {
+                    const { exportPersonalMemberToExcel } = await import('../utils/excel');
+                    exportPersonalMemberToExcel({
+                      fund,
+                      member: ownSubscribedMember,
+                      payments: payments.filter((p) => p.memberId === ownSubscribedMember.id),
+                      fromMonth: ownSubscribedMember.startMonth,
+                      toMonth: selectedMonth,
+                    });
+                    onNotify('تم تصدير سجلك الشخصي إلى Excel بنجاح.');
+                  } catch {
+                    setOpError('تعذّر تصدير سجلك الشخصي إلى Excel. يرجى المحاولة مجدداً.');
+                  } finally {
+                    setExportingOwnExcel(false);
+                  }
+                }}
+                className="h-10 px-4 bg-teal-50 hover:bg-teal-100 disabled:opacity-60 border border-teal-200 text-teal-900 text-xs font-semibold rounded-lg inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <FileSpreadsheet className="w-4 h-4" />
+                <span>
+                  {exportingOwnExcel
+                    ? 'جارٍ التصدير...'
+                    : `تصدير سجلي الشخصي (${ownSubscribedMember.name})`}
+                </span>
+              </button>
+            )}
 
           {permissions.canBackupAndRestore && (
             <>

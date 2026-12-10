@@ -1297,6 +1297,8 @@ export default function App() {
                 linkedMemberId={linkedMemberId}
                 adminContact={adminContact}
                 currentUserName={profile?.fullName || displayUsername}
+                currentUserRole={profile?.role}
+                currentUserPhone={profile?.phone || ''}
                 onNotify={showToast}
               />
             )}
