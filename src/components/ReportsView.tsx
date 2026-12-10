@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Check, Copy, FileSpreadsheet, MessageCircle, Printer } from 'lucide-react';
+import { Check, Copy, FileSpreadsheet, MessageCircle, Printer, Search } from 'lucide-react';
 import { ActivityLogEntry, FamilyMember, MonthlyPayment, UserFund } from '../types';
 import {
   addMonths,
@@ -15,12 +15,15 @@ import {
 } from '../utils/format';
 import {
   buildContactAdminMessage,
+  buildDetailedReportMessage,
   buildGroupReportMessage,
   buildIndividualReportMessage,
+  DetailedMonthSummary,
   getWhatsAppUrl,
   GroupPeriodMemberSummary,
 } from '../utils/whatsapp';
 import type { AdminWhatsAppContact } from '../supabase';
+import { DetailedReportSection, DetailedStatusFilter } from './DetailedReportSection';
 
 interface ReportsViewProps {
   fund: UserFund;
@@ -38,7 +41,7 @@ interface ReportsViewProps {
   onNotify: (msg: string) => void;
 }
 
-type ReportMode = 'monthly' | 'period' | 'individual';
+type ReportMode = 'monthly' | 'period' | 'individual' | 'detailed';
 
 export const ReportsView: React.FC<ReportsViewProps> = ({
   fund,
@@ -64,12 +67,19 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const [selectedMemberId, setSelectedMemberId] = useState<string>(
     personalOnly ? linkedMemberId || '' : members[0]?.id || ''
   );
+  const [detailedMemberFilterId, setDetailedMemberFilterId] = useState<string>('all');
+  const [detailedStatusFilter, setDetailedStatusFilter] = useState<DetailedStatusFilter>('all');
+  const [detailedSearchQuery, setDetailedSearchQuery] = useState('');
   const [includePaidList, setIncludePaidList] = useState(true);
   const [includeUnpaidList, setIncludeUnpaidList] = useState(true);
   const [copied, setCopied] = useState(false);
   const [exportingExcel, setExportingExcel] = useState(false);
 
-  const effectiveMode: ReportMode = personalOnly ? 'individual' : mode;
+  const effectiveMode: ReportMode = personalOnly
+    ? mode === 'detailed'
+      ? 'detailed'
+      : 'individual'
+    : mode;
 
   useEffect(() => {
     setSingleMonth(selectedMonth);
@@ -77,7 +87,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
   useEffect(() => {
     if (personalOnly) {
-      setMode('individual');
+      setMode((prev) => (prev === 'detailed' ? 'detailed' : 'individual'));
       setSelectedMemberId(linkedMemberId || '');
       return;
     }
@@ -86,7 +96,13 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     } else if (selectedMemberId && !members.some((m) => m.id === selectedMemberId)) {
       setSelectedMemberId(members[0]?.id || '');
     }
-  }, [personalOnly, linkedMemberId, members, selectedMemberId]);
+    if (
+      detailedMemberFilterId !== 'all' &&
+      !members.some((m) => m.id === detailedMemberFilterId)
+    ) {
+      setDetailedMemberFilterId('all');
+    }
+  }, [personalOnly, linkedMemberId, members, selectedMemberId, detailedMemberFilterId]);
 
   const paymentLookup = useMemo(() => {
     const map = new Map<string, MonthlyPayment>();
@@ -167,6 +183,120 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       );
   }, [selectedMember, rangeMonths, paymentLookup]);
 
+  const earliestStartMonth = useMemo(() => {
+    if (personalOnly) {
+      return selectedMember?.startMonth || currentMonth;
+    }
+    const validStarts = members
+      .map((m) => m.startMonth)
+      .filter((m) => typeof m === 'string' && /^\d{4}-\d{2}$/.test(m))
+      .sort();
+    return validStarts[0] || currentMonth;
+  }, [personalOnly, selectedMember, members, currentMonth]);
+
+  // Detailed Report Entries (strictly isolated to selectedMember when personalOnly is true)
+  const detailedEntries = useMemo(() => {
+    const normalizedQuery = detailedSearchQuery.trim().toLowerCase();
+    if (personalOnly) {
+      if (!selectedMember) return [];
+      return individualEntries.filter((entry) => {
+        if (detailedStatusFilter !== 'all' && entry.status !== detailedStatusFilter) return false;
+        if (normalizedQuery) {
+          const haystack = `${formatMonthArabic(entry.monthKey)} ${entry.monthKey} ${entry.note} ${entry.paidDate}`.toLowerCase();
+          if (!haystack.includes(normalizedQuery)) return false;
+        }
+        return true;
+      });
+    }
+
+    const scopedMembers =
+      detailedMemberFilterId === 'all'
+        ? members
+        : members.filter((m) => m.id === detailedMemberFilterId);
+
+    const rows: ReturnType<typeof resolveMemberMonthEntry>[] = [];
+    rangeMonths.forEach((mKey) => {
+      scopedMembers.forEach((member) => {
+        const payment = paymentLookup.get(`${member.id}_${mKey}`);
+        if (!isMemberApplicableForMonth(member, mKey, payment)) return;
+        const entry = resolveMemberMonthEntry(member, mKey, payment);
+        if (detailedStatusFilter !== 'all' && entry.status !== detailedStatusFilter) return;
+        if (normalizedQuery) {
+          const haystack = `${member.name} ${member.relation} ${member.phone} ${entry.note} ${formatMonthArabic(mKey)} ${mKey}`.toLowerCase();
+          if (!haystack.includes(normalizedQuery)) return;
+        }
+        rows.push(entry);
+      });
+    });
+    return rows;
+  }, [
+    personalOnly,
+    selectedMember,
+    individualEntries,
+    members,
+    detailedMemberFilterId,
+    detailedStatusFilter,
+    detailedSearchQuery,
+    rangeMonths,
+    paymentLookup,
+  ]);
+
+  const detailedMonthSummaries: DetailedMonthSummary[] = useMemo(() => {
+    if (personalOnly) return [];
+    const summaries: DetailedMonthSummary[] = [];
+    rangeMonths.forEach((mKey) => {
+      const mEntries = detailedEntries.filter((e) => e.monthKey === mKey);
+      if (mEntries.length === 0) return;
+      const expectedTotal = mEntries.reduce((s, e) => s + e.expectedAmount, 0);
+      const paidTotal = mEntries.reduce((s, e) => s + e.paidAmount, 0);
+      const remainingTotal = mEntries.reduce((s, e) => s + e.remainingAmount, 0);
+      const rate = expectedTotal > 0 ? Math.min(100, Math.round((paidTotal / expectedTotal) * 100)) : 0;
+      summaries.push({
+        monthKey: mKey,
+        membersCount: mEntries.length,
+        paidCount: mEntries.filter((e) => e.status === 'paid').length,
+        partialCount: mEntries.filter((e) => e.status === 'partial').length,
+        unpaidCount: mEntries.filter((e) => e.status === 'unpaid').length,
+        expectedTotal,
+        paidTotal,
+        remainingTotal,
+        rate,
+      });
+    });
+    return summaries;
+  }, [personalOnly, rangeMonths, detailedEntries]);
+
+  const detailedMemberSummaries: GroupPeriodMemberSummary[] = useMemo(() => {
+    if (personalOnly) return [];
+    const map = new Map<string, GroupPeriodMemberSummary>();
+    detailedEntries.forEach((entry) => {
+      const existing = map.get(entry.member.id);
+      if (existing) {
+        existing.monthsCount += 1;
+        if (entry.status === 'paid') existing.paidMonthsCount += 1;
+        existing.expectedTotal += entry.expectedAmount;
+        existing.paidTotal += entry.paidAmount;
+        existing.remainingTotal += entry.remainingAmount;
+      } else {
+        map.set(entry.member.id, {
+          member: entry.member,
+          monthsCount: 1,
+          paidMonthsCount: entry.status === 'paid' ? 1 : 0,
+          expectedTotal: entry.expectedAmount,
+          paidTotal: entry.paidAmount,
+          remainingTotal: entry.remainingAmount,
+        });
+      }
+    });
+    return Array.from(map.values());
+  }, [personalOnly, detailedEntries]);
+
+  const detailedMemberFilterLabel = useMemo(() => {
+    if (personalOnly) return selectedMember?.name || '';
+    if (detailedMemberFilterId === 'all') return 'جميع الأفراد';
+    return members.find((m) => m.id === detailedMemberFilterId)?.name || 'فرد محدد';
+  }, [personalOnly, selectedMember, detailedMemberFilterId, members]);
+
   const totals = useMemo(() => {
     if (effectiveMode === 'individual') {
       const expected = individualEntries.reduce((s, e) => s + e.expectedAmount, 0);
@@ -183,6 +313,20 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   }, [effectiveMode, individualEntries, groupMemberSummaries]);
 
   const whatsappText = useMemo(() => {
+    if (effectiveMode === 'detailed') {
+      if (personalOnly) return '';
+      return buildDetailedReportMessage({
+        fundName: fund.fundName,
+        fromMonth: effectiveFrom,
+        toMonth: effectiveTo,
+        monthSummaries: detailedMonthSummaries,
+        memberSummaries: detailedMemberSummaries,
+        currency: fund.currency,
+        statusFilterLabel:
+          detailedStatusFilter === 'all' ? 'جميع الحالات' : getStatusLabelArabic(detailedStatusFilter),
+        memberFilterLabel: detailedMemberFilterLabel,
+      });
+    }
     if (effectiveMode === 'individual') {
       if (!selectedMember) return '';
       return buildIndividualReportMessage({
@@ -205,6 +349,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     });
   }, [
     effectiveMode,
+    personalOnly,
     selectedMember,
     fund.fundName,
     fund.currency,
@@ -212,6 +357,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     effectiveTo,
     individualEntries,
     groupMemberSummaries,
+    detailedMonthSummaries,
+    detailedMemberSummaries,
+    detailedStatusFilter,
+    detailedMemberFilterLabel,
     includePaidList,
     includeUnpaidList,
   ]);
@@ -284,21 +433,45 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4 no-print">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           {personalOnly ? (
-            <div className="space-y-0.5">
-              <div className="text-sm font-bold text-slate-900">
-                تقريري الشخصي — {selectedMember?.name}
+            <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+              <div className="space-y-0.5">
+                <div className="text-sm font-bold text-slate-900">
+                  تقريري الشخصي — {selectedMember?.name}
+                </div>
+                <p className="text-xs text-slate-500">
+                  يمكنك الاطلاع على تقريرك وتصدير سجلك الشخصي فقط؛ تقارير بقية المستخدمين غير متاحة لدور عضو العائلة.
+                </p>
               </div>
-              <p className="text-xs text-slate-500">
-                يمكنك الاطلاع على تقريرك وتصدير سجلك الشخصي فقط؛ تقارير بقية المستخدمين غير متاحة لدور عضو العائلة.
-              </p>
+              <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-xl self-start shrink-0">
+                {(
+                  [
+                    { id: 'individual', label: 'ملخص' },
+                    { id: 'detailed', label: 'تقرير مفصل' },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setMode(tab.id)}
+                    className={`px-3.5 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      effectiveMode === tab.id
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
             </div>
           ) : (
-            <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-xl self-start">
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-xl self-start">
               {(
                 [
                   { id: 'monthly', label: 'تقرير شهري' },
                   { id: 'period', label: 'تقرير لفترة محددة' },
                   { id: 'individual', label: 'تقرير فردي' },
+                  { id: 'detailed', label: 'تقرير مفصل' },
                 ] as const
               ).map((tab) => (
                 <button
@@ -360,23 +533,21 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               >
                 السنة الحالية
               </button>
-              {personalOnly && selectedMember && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setFromMonth(selectedMember.startMonth);
-                    setToMonth(currentMonth);
-                  }}
-                  className="px-2.5 py-1.5 text-xs bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  منذ البداية
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setFromMonth(earliestStartMonth);
+                  setToMonth(currentMonth);
+                }}
+                className="px-2.5 py-1.5 text-xs bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+              >
+                منذ البداية
+              </button>
             </div>
           )}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div className={`grid grid-cols-1 gap-3 ${effectiveMode === 'detailed' ? 'sm:grid-cols-2 lg:grid-cols-4' : 'sm:grid-cols-3'}`}>
           {effectiveMode === 'monthly' ? (
             <div>
               <label className="block text-xs font-medium text-slate-500 mb-1">الشهر المطلوب</label>
@@ -435,10 +606,124 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               </select>
             </div>
           )}
+
+          {effectiveMode === 'detailed' && !personalOnly && (
+            <div>
+              <label className="block text-xs font-medium text-slate-500 mb-1">تصفية حسب الفرد</label>
+              <select
+                value={detailedMemberFilterId}
+                onChange={(e) => setDetailedMemberFilterId(e.target.value)}
+                className="w-full h-11 px-3 rounded-lg border border-slate-300 text-sm text-slate-900 bg-white"
+              >
+                <option value="all">جميع الأفراد ({members.length})</option>
+                {members.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name} ({formatAmount(m.monthlyAmount, fund.currency)})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {effectiveMode === 'detailed' && (
+            <div>
+              <label className="block text-xs font-medium text-slate-500 mb-1">حالة الدفع</label>
+              <select
+                value={detailedStatusFilter}
+                onChange={(e) => setDetailedStatusFilter(e.target.value as DetailedStatusFilter)}
+                className="w-full h-11 px-3 rounded-lg border border-slate-300 text-sm text-slate-900 bg-white"
+              >
+                <option value="all">جميع الحالات</option>
+                <option value="paid">مدفوع</option>
+                <option value="partial">جزئي</option>
+                <option value="unpaid">غير مدفوع</option>
+              </select>
+            </div>
+          )}
         </div>
+
+        {effectiveMode === 'detailed' && (
+          <div className="relative">
+            <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="search"
+              value={detailedSearchQuery}
+              onChange={(e) => setDetailedSearchQuery(e.target.value)}
+              placeholder={
+                personalOnly
+                  ? 'ابحث بالشهر أو الملاحظة أو التاريخ...'
+                  : 'ابحث باسم الفرد أو صلة القرابة أو الملاحظة أو الشهر...'
+              }
+              className="w-full h-10 pr-10 pl-3 rounded-lg border border-slate-300 text-sm text-slate-900 placeholder:text-slate-400"
+            />
+          </div>
+        )}
       </div>
 
-      {/* Main Report Grid: Left Print-Ready Table / Right WhatsApp Share Panel */}
+      {effectiveMode === 'detailed' ? (
+        <DetailedReportSection
+          fund={fund}
+          personalOnly={personalOnly}
+          selectedMember={selectedMember}
+          fromMonth={effectiveFrom}
+          toMonth={effectiveTo}
+          rangeMonths={rangeMonths}
+          entries={detailedEntries}
+          monthSummaries={detailedMonthSummaries}
+          memberSummaries={detailedMemberSummaries}
+          statusFilter={detailedStatusFilter}
+          memberFilterLabel={detailedMemberFilterLabel}
+          canExportExcel={canExportExcel}
+          canSendWhatsAppReports={canSendWhatsAppReports}
+          exportingExcel={exportingExcel}
+          whatsappText={whatsappText}
+          whatsappUrl={whatsappUrl}
+          copied={copied}
+          hasAdminWhatsApp={hasAdminWhatsApp}
+          adminContact={adminContact}
+          contactAdminUrl={contactAdminUrl}
+          onCopy={handleCopy}
+          onExportExcel={async () => {
+            setExportingExcel(true);
+            try {
+              if (personalOnly) {
+                if (!selectedMember) {
+                  onNotify('لا يوجد سجل مربوط لتصديره.');
+                  return;
+                }
+                const { exportPersonalMemberToExcel } = await import('../utils/excel');
+                exportPersonalMemberToExcel({
+                  fund,
+                  member: selectedMember,
+                  payments: payments.filter((p) => p.memberId === selectedMember.id),
+                  fromMonth: effectiveFrom,
+                  toMonth: effectiveTo,
+                  statusFilter: detailedStatusFilter,
+                });
+                onNotify('تم تصدير تقريرك الشخصي المفصل إلى Excel بنجاح.');
+              } else {
+                const { exportDetailedReportToExcel } = await import('../utils/excel');
+                exportDetailedReportToExcel({
+                  fund,
+                  members,
+                  payments,
+                  fromMonth: effectiveFrom,
+                  toMonth: effectiveTo,
+                  memberFilterId: detailedMemberFilterId,
+                  statusFilter: detailedStatusFilter,
+                  searchQuery: detailedSearchQuery,
+                });
+                onNotify('تم تصدير التقرير المفصل إلى Excel بنجاح.');
+              }
+            } catch {
+              onNotify('تعذّر تصدير ملف Excel. يرجى المحاولة مجدداً.');
+            } finally {
+              setExportingExcel(false);
+            }
+          }}
+        />
+      ) : (
+      /* Main Report Grid: Left Print-Ready Table / Right WhatsApp Share Panel */
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl overflow-hidden print-container">
           <div className="px-5 py-4 border-b border-slate-200">
@@ -784,6 +1069,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           </div>
         </div>
       </div>
+      )}
     </div>
   );
 };

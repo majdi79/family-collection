@@ -239,6 +239,7 @@ export interface ExportPersonalMemberToExcelParams {
   payments: MonthlyPayment[];
   fromMonth?: string;
   toMonth?: string;
+  statusFilter?: 'all' | 'paid' | 'partial' | 'unpaid';
 }
 
 /**
@@ -246,7 +247,7 @@ export interface ExportPersonalMemberToExcelParams {
  * Never includes other family members' data or system activity logs.
  */
 export function exportPersonalMemberToExcel(params: ExportPersonalMemberToExcelParams): void {
-  const { fund, member, payments, fromMonth, toMonth } = params;
+  const { fund, member, payments, fromMonth, toMonth, statusFilter = 'all' } = params;
   const currentMonth = getCurrentMonthKey();
   const effectiveFrom = fromMonth || member.startMonth || currentMonth;
   const effectiveTo = toMonth || currentMonth;
@@ -259,17 +260,26 @@ export function exportPersonalMemberToExcel(params: ExportPersonalMemberToExcelP
   });
 
   const periodMonths = getMonthsBetween(effectiveFrom, effectiveTo);
-  const periodEntries = periodMonths
+  const allPeriodEntries = periodMonths
     .filter((mKey) => isMemberApplicableForMonth(member, mKey, paymentByMonth.get(mKey)))
     .map((mKey) => resolveMemberMonthEntry(member, mKey, paymentByMonth.get(mKey)));
+
+  const periodEntries =
+    statusFilter === 'all'
+      ? allPeriodEntries
+      : allPeriodEntries.filter((entry) => entry.status === statusFilter);
 
   const totalExpected = periodEntries.reduce((sum, e) => sum + e.expectedAmount, 0);
   const totalPaid = periodEntries.reduce((sum, e) => sum + e.paidAmount, 0);
   const totalRemaining = periodEntries.reduce((sum, e) => sum + e.remainingAmount, 0);
+  const complianceRate = totalExpected > 0 ? Math.min(100, Math.round((totalPaid / totalExpected) * 100)) : 0;
+  const paidCount = periodEntries.filter((e) => e.status === 'paid').length;
+  const partialCount = periodEntries.filter((e) => e.status === 'partial').length;
+  const unpaidCount = periodEntries.filter((e) => e.status === 'unpaid').length;
 
   // Sheet 1: Personal Summary
   const summaryRows: string[] = [
-    buildRow([buildCell(`تقرير شخصي - ${member.name}`, 'String', 'Header')]),
+    buildRow([buildCell(`تقرير شخصي مفصل - ${member.name}`, 'String', 'Header')]),
     buildRow([
       buildCell('الصندوق', 'String', 'Header'),
       buildCell(fund.fundName),
@@ -295,7 +305,7 @@ export function exportPersonalMemberToExcel(params: ExportPersonalMemberToExcelP
       buildCell(member.startMonth),
     ]),
     buildRow([
-      buildCell('الحالة', 'String', 'Header'),
+      buildCell('حالة العضوية', 'String', 'Header'),
       buildCell(member.isActive ? 'نشط' : 'موقوف'),
     ]),
     buildRow([
@@ -305,6 +315,10 @@ export function exportPersonalMemberToExcel(params: ExportPersonalMemberToExcelP
           ? formatMonthArabic(effectiveFrom)
           : `من ${formatMonthArabic(effectiveFrom)} إلى ${formatMonthArabic(effectiveTo)}`
       ),
+    ]),
+    buildRow([
+      buildCell('تصفية الحالة', 'String', 'Header'),
+      buildCell(statusFilter === 'all' ? 'جميع الحالات' : getStatusLabelArabic(statusFilter)),
     ]),
     buildRow([
       buildCell(`إجمالي المطلوب (${fund.currency})`, 'String', 'Header'),
@@ -318,9 +332,25 @@ export function exportPersonalMemberToExcel(params: ExportPersonalMemberToExcelP
       buildCell(`إجمالي المتبقي (${fund.currency})`, 'String', 'Header'),
       buildCell(totalRemaining, 'Number'),
     ]),
+    buildRow([
+      buildCell('نسبة الالتزام (%)', 'String', 'Header'),
+      buildCell(complianceRate, 'Number'),
+    ]),
+    buildRow([
+      buildCell('الأشهر المسددة بالكامل', 'String', 'Header'),
+      buildCell(paidCount, 'Number'),
+    ]),
+    buildRow([
+      buildCell('الأشهر المدفوعة جزئياً', 'String', 'Header'),
+      buildCell(partialCount, 'Number'),
+    ]),
+    buildRow([
+      buildCell('الأشهر غير المدفوعة', 'String', 'Header'),
+      buildCell(unpaidCount, 'Number'),
+    ]),
   ];
 
-  // Sheet 2: Personal Period Breakdown
+  // Sheet 2: Personal Period Breakdown (with running cumulative remaining balance)
   const periodRows: string[] = [
     buildRow([
       buildCell('الشهر', 'String', 'Header'),
@@ -328,13 +358,16 @@ export function exportPersonalMemberToExcel(params: ExportPersonalMemberToExcelP
       buildCell(`المقرر (${fund.currency})`, 'String', 'Header'),
       buildCell(`المدفوع (${fund.currency})`, 'String', 'Header'),
       buildCell(`المتبقي (${fund.currency})`, 'String', 'Header'),
+      buildCell(`المتبقي التراكمي (${fund.currency})`, 'String', 'Header'),
       buildCell('الحالة', 'String', 'Header'),
       buildCell('تاريخ الدفع', 'String', 'Header'),
       buildCell('ملاحظة', 'String', 'Header'),
     ]),
   ];
 
+  let runningRemaining = 0;
   periodEntries.forEach((entry) => {
+    runningRemaining = Math.round((runningRemaining + entry.remainingAmount) * 1000) / 1000;
     periodRows.push(
       buildRow([
         buildCell(formatMonthArabic(entry.monthKey)),
@@ -342,12 +375,29 @@ export function exportPersonalMemberToExcel(params: ExportPersonalMemberToExcelP
         buildCell(entry.expectedAmount, 'Number'),
         buildCell(entry.paidAmount, 'Number'),
         buildCell(entry.remainingAmount, 'Number'),
+        buildCell(runningRemaining, 'Number'),
         buildCell(getStatusLabelArabic(entry.status)),
         buildCell(entry.paidDate),
         buildCell(entry.note),
       ])
     );
   });
+
+  if (periodEntries.length > 0) {
+    periodRows.push(
+      buildRow([
+        buildCell('الإجمالي', 'String', 'Header'),
+        buildCell(`${periodEntries.length} شهر`, 'String', 'Header'),
+        buildCell(totalExpected, 'Number', 'Header'),
+        buildCell(totalPaid, 'Number', 'Header'),
+        buildCell(totalRemaining, 'Number', 'Header'),
+        buildCell(runningRemaining, 'Number', 'Header'),
+        buildCell(`${complianceRate}%`, 'String', 'Header'),
+        buildCell('', 'String', 'Header'),
+        buildCell('', 'String', 'Header'),
+      ])
+    );
+  }
 
   // Sheet 3: Full Personal Recorded Payments History
   const allOwnPaymentRows: string[] = [
@@ -377,11 +427,304 @@ export function exportPersonalMemberToExcel(params: ExportPersonalMemberToExcelP
     });
 
   const sheets: string[] = [
-    buildWorksheet('ملخص سجلي', summaryRows),
-    buildWorksheet('تقرير الفترة', periodRows),
+    buildWorksheet('ملخص سجلي المفصل', summaryRows),
+    buildWorksheet('تقرير الفترة المفصل', periodRows),
     buildWorksheet('كامل دفعاتي', allOwnPaymentRows),
   ];
 
+  downloadWorkbookXml(
+    sheets,
+    effectiveFrom === effectiveTo
+      ? `my-detailed-report-${effectiveFrom}.xls`
+      : `my-detailed-report-${effectiveFrom}-to-${effectiveTo}.xls`
+  );
+}
+
+export interface ExportDetailedReportToExcelParams {
+  fund: UserFund;
+  members: FamilyMember[];
+  payments: MonthlyPayment[];
+  fromMonth: string;
+  toMonth: string;
+  memberFilterId?: string;
+  statusFilter?: 'all' | 'paid' | 'partial' | 'unpaid';
+  searchQuery?: string;
+}
+
+/**
+ * Exports a comprehensive 4-sheet detailed financial report for the selected period & filters:
+ * 1) Executive Summary
+ * 2) Month-by-Month Breakdown
+ * 3) Per-Member Detailed Summary
+ * 4) Full Transaction Ledger (every member x month entry)
+ */
+export function exportDetailedReportToExcel(params: ExportDetailedReportToExcelParams): void {
+  const {
+    fund,
+    members,
+    payments,
+    fromMonth,
+    toMonth,
+    memberFilterId = 'all',
+    statusFilter = 'all',
+    searchQuery = '',
+  } = params;
+
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const rangeMonths = getMonthsBetween(fromMonth, toMonth);
+
+  const paymentLookup = new Map<string, MonthlyPayment>();
+  payments.forEach((p) => {
+    paymentLookup.set(`${p.memberId}_${p.monthKey}`, p);
+  });
+
+  const scopedMembers = members.filter((m) => {
+    if (memberFilterId !== 'all' && m.id !== memberFilterId) return false;
+    return true;
+  });
+
+  const detailedEntries: ReturnType<typeof resolveMemberMonthEntry>[] = [];
+  rangeMonths.forEach((mKey) => {
+    scopedMembers.forEach((member) => {
+      const payment = paymentLookup.get(`${member.id}_${mKey}`);
+      if (!isMemberApplicableForMonth(member, mKey, payment)) return;
+      const entry = resolveMemberMonthEntry(member, mKey, payment);
+      if (statusFilter !== 'all' && entry.status !== statusFilter) return;
+      if (normalizedQuery) {
+        const haystack = `${member.name} ${member.relation} ${member.phone} ${entry.note} ${formatMonthArabic(mKey)} ${mKey}`.toLowerCase();
+        if (!haystack.includes(normalizedQuery)) return;
+      }
+      detailedEntries.push(entry);
+    });
+  });
+
+  const totalExpected = detailedEntries.reduce((s, e) => s + e.expectedAmount, 0);
+  const totalPaid = detailedEntries.reduce((s, e) => s + e.paidAmount, 0);
+  const totalRemaining = detailedEntries.reduce((s, e) => s + e.remainingAmount, 0);
+  const overallRate = totalExpected > 0 ? Math.min(100, Math.round((totalPaid / totalExpected) * 100)) : 0;
+  const paidEntriesCount = detailedEntries.filter((e) => e.status === 'paid').length;
+  const partialEntriesCount = detailedEntries.filter((e) => e.status === 'partial').length;
+  const unpaidEntriesCount = detailedEntries.filter((e) => e.status === 'unpaid').length;
+  const uniqueMembersInReport = new Set(detailedEntries.map((e) => e.member.id)).size;
+
+  const selectedMemberName =
+    memberFilterId === 'all'
+      ? 'جميع الأفراد'
+      : members.find((m) => m.id === memberFilterId)?.name || 'فرد محدد';
+
+  // Sheet 1: Executive Summary
+  const summaryRows: string[] = [
+    buildRow([buildCell(`تقرير مفصل - ${fund.fundName}`, 'String', 'Header')]),
+    buildRow([
+      buildCell('الفترة', 'String', 'Header'),
+      buildCell(
+        fromMonth === toMonth
+          ? formatMonthArabic(fromMonth)
+          : `من ${formatMonthArabic(fromMonth)} إلى ${formatMonthArabic(toMonth)}`
+      ),
+    ]),
+    buildRow([
+      buildCell('عدد الأشهر في الفترة', 'String', 'Header'),
+      buildCell(rangeMonths.length, 'Number'),
+    ]),
+    buildRow([
+      buildCell('نطاق الأفراد', 'String', 'Header'),
+      buildCell(selectedMemberName),
+    ]),
+    buildRow([
+      buildCell('تصفية الحالة', 'String', 'Header'),
+      buildCell(statusFilter === 'all' ? 'جميع الحالات' : getStatusLabelArabic(statusFilter)),
+    ]),
+    buildRow([
+      buildCell('تاريخ الإصدار', 'String', 'Header'),
+      buildCell(new Date().toLocaleDateString('en-GB')),
+    ]),
+    buildRow([
+      buildCell('عدد الأفراد المشمولين', 'String', 'Header'),
+      buildCell(uniqueMembersInReport, 'Number'),
+    ]),
+    buildRow([
+      buildCell('إجمالي عدد القيود الشهرية', 'String', 'Header'),
+      buildCell(detailedEntries.length, 'Number'),
+    ]),
+    buildRow([
+      buildCell(`إجمالي المطلوب (${fund.currency})`, 'String', 'Header'),
+      buildCell(totalExpected, 'Number'),
+    ]),
+    buildRow([
+      buildCell(`إجمالي المحصّل (${fund.currency})`, 'String', 'Header'),
+      buildCell(totalPaid, 'Number'),
+    ]),
+    buildRow([
+      buildCell(`إجمالي المتبقي (${fund.currency})`, 'String', 'Header'),
+      buildCell(totalRemaining, 'Number'),
+    ]),
+    buildRow([
+      buildCell('نسبة التحصيل (%)', 'String', 'Header'),
+      buildCell(overallRate, 'Number'),
+    ]),
+    buildRow([
+      buildCell('قيود مدفوعة بالكامل', 'String', 'Header'),
+      buildCell(paidEntriesCount, 'Number'),
+    ]),
+    buildRow([
+      buildCell('قيود مدفوعة جزئياً', 'String', 'Header'),
+      buildCell(partialEntriesCount, 'Number'),
+    ]),
+    buildRow([
+      buildCell('قيود غير مدفوعة', 'String', 'Header'),
+      buildCell(unpaidEntriesCount, 'Number'),
+    ]),
+  ];
+
+  // Sheet 2: Month-by-Month Summary
+  const monthSummaryRows: string[] = [
+    buildRow([
+      buildCell('الشهر', 'String', 'Header'),
+      buildCell('رمز الشهر', 'String', 'Header'),
+      buildCell('عدد المشتركين', 'String', 'Header'),
+      buildCell('مدفوع', 'String', 'Header'),
+      buildCell('جزئي', 'String', 'Header'),
+      buildCell('غير مدفوع', 'String', 'Header'),
+      buildCell(`المطلوب (${fund.currency})`, 'String', 'Header'),
+      buildCell(`المحصّل (${fund.currency})`, 'String', 'Header'),
+      buildCell(`المتبقي (${fund.currency})`, 'String', 'Header'),
+      buildCell('نسبة التحصيل (%)', 'String', 'Header'),
+    ]),
+  ];
+
+  rangeMonths.forEach((mKey) => {
+    const mEntries = detailedEntries.filter((e) => e.monthKey === mKey);
+    if (mEntries.length === 0) return;
+    const mExpected = mEntries.reduce((s, e) => s + e.expectedAmount, 0);
+    const mPaid = mEntries.reduce((s, e) => s + e.paidAmount, 0);
+    const mRemaining = mEntries.reduce((s, e) => s + e.remainingAmount, 0);
+    const mRate = mExpected > 0 ? Math.min(100, Math.round((mPaid / mExpected) * 100)) : 0;
+    monthSummaryRows.push(
+      buildRow([
+        buildCell(formatMonthArabic(mKey)),
+        buildCell(mKey),
+        buildCell(mEntries.length, 'Number'),
+        buildCell(mEntries.filter((e) => e.status === 'paid').length, 'Number'),
+        buildCell(mEntries.filter((e) => e.status === 'partial').length, 'Number'),
+        buildCell(mEntries.filter((e) => e.status === 'unpaid').length, 'Number'),
+        buildCell(mExpected, 'Number'),
+        buildCell(mPaid, 'Number'),
+        buildCell(mRemaining, 'Number'),
+        buildCell(mRate, 'Number'),
+      ])
+    );
+  });
+
+  // Sheet 3: Per-Member Summary
+  const memberSummaryRows: string[] = [
+    buildRow([
+      buildCell('الاسم', 'String', 'Header'),
+      buildCell('صلة القرابة', 'String', 'Header'),
+      buildCell('رقم الهاتف', 'String', 'Header'),
+      buildCell(`الاشتراك الشهري (${fund.currency})`, 'String', 'Header'),
+      buildCell('عدد الأشهر', 'String', 'Header'),
+      buildCell('مدفوع', 'String', 'Header'),
+      buildCell('جزئي', 'String', 'Header'),
+      buildCell('غير مدفوع', 'String', 'Header'),
+      buildCell(`المطلوب (${fund.currency})`, 'String', 'Header'),
+      buildCell(`المدفوع (${fund.currency})`, 'String', 'Header'),
+      buildCell(`المتبقي (${fund.currency})`, 'String', 'Header'),
+      buildCell('نسبة الالتزام (%)', 'String', 'Header'),
+    ]),
+  ];
+
+  scopedMembers.forEach((member) => {
+    const mEntries = detailedEntries.filter((e) => e.member.id === member.id);
+    if (mEntries.length === 0) return;
+    const mExpected = mEntries.reduce((s, e) => s + e.expectedAmount, 0);
+    const mPaid = mEntries.reduce((s, e) => s + e.paidAmount, 0);
+    const mRemaining = mEntries.reduce((s, e) => s + e.remainingAmount, 0);
+    const mRate = mExpected > 0 ? Math.min(100, Math.round((mPaid / mExpected) * 100)) : 0;
+    memberSummaryRows.push(
+      buildRow([
+        buildCell(member.name),
+        buildCell(member.relation || '-'),
+        buildCell(member.phone || '-'),
+        buildCell(member.monthlyAmount, 'Number'),
+        buildCell(mEntries.length, 'Number'),
+        buildCell(mEntries.filter((e) => e.status === 'paid').length, 'Number'),
+        buildCell(mEntries.filter((e) => e.status === 'partial').length, 'Number'),
+        buildCell(mEntries.filter((e) => e.status === 'unpaid').length, 'Number'),
+        buildCell(mExpected, 'Number'),
+        buildCell(mPaid, 'Number'),
+        buildCell(mRemaining, 'Number'),
+        buildCell(mRate, 'Number'),
+      ])
+    );
+  });
+
+  // Sheet 4: Full Detailed Ledger (Member x Month)
+  const ledgerRows: string[] = [
+    buildRow([
+      buildCell('الشهر', 'String', 'Header'),
+      buildCell('رمز الشهر', 'String', 'Header'),
+      buildCell('الفرد', 'String', 'Header'),
+      buildCell('صلة القرابة', 'String', 'Header'),
+      buildCell(`المقرر (${fund.currency})`, 'String', 'Header'),
+      buildCell(`المدفوع (${fund.currency})`, 'String', 'Header'),
+      buildCell(`المتبقي (${fund.currency})`, 'String', 'Header'),
+      buildCell('الحالة', 'String', 'Header'),
+      buildCell('تاريخ الدفع', 'String', 'Header'),
+      buildCell('ملاحظة', 'String', 'Header'),
+    ]),
+  ];
+
+  detailedEntries.forEach((entry) => {
+    ledgerRows.push(
+      buildRow([
+        buildCell(formatMonthArabic(entry.monthKey)),
+        buildCell(entry.monthKey),
+        buildCell(entry.member.name),
+        buildCell(entry.member.relation || '-'),
+        buildCell(entry.expectedAmount, 'Number'),
+        buildCell(entry.paidAmount, 'Number'),
+        buildCell(entry.remainingAmount, 'Number'),
+        buildCell(getStatusLabelArabic(entry.status)),
+        buildCell(entry.paidDate),
+        buildCell(entry.note),
+      ])
+    );
+  });
+
+  if (detailedEntries.length > 0) {
+    ledgerRows.push(
+      buildRow([
+        buildCell('الإجمالي', 'String', 'Header'),
+        buildCell(`${detailedEntries.length} قيد`, 'String', 'Header'),
+        buildCell(`${uniqueMembersInReport} فرد`, 'String', 'Header'),
+        buildCell('', 'String', 'Header'),
+        buildCell(totalExpected, 'Number', 'Header'),
+        buildCell(totalPaid, 'Number', 'Header'),
+        buildCell(totalRemaining, 'Number', 'Header'),
+        buildCell(`${overallRate}%`, 'String', 'Header'),
+        buildCell('', 'String', 'Header'),
+        buildCell('', 'String', 'Header'),
+      ])
+    );
+  }
+
+  const sheets: string[] = [
+    buildWorksheet('ملخص التقرير المفصل', summaryRows),
+    buildWorksheet('ملخص الأشهر', monthSummaryRows),
+    buildWorksheet('ملخص الأفراد', memberSummaryRows),
+    buildWorksheet('التفاصيل الكاملة', ledgerRows),
+  ];
+
+  downloadWorkbookXml(
+    sheets,
+    fromMonth === toMonth
+      ? `family-fund-detailed-${fromMonth}.xls`
+      : `family-fund-detailed-${fromMonth}-to-${toMonth}.xls`
+  );
+}
+
+function downloadWorkbookXml(sheets: string[], fileName: string): void {
   const workbookXml = [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<?mso-application progid="Excel.Sheet"?>',
@@ -403,10 +746,7 @@ export function exportPersonalMemberToExcel(params: ExportPersonalMemberToExcelP
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.download =
-    effectiveFrom === effectiveTo
-      ? `my-record-${effectiveFrom}.xls`
-      : `my-record-${effectiveFrom}-to-${effectiveTo}.xls`;
+  link.download = fileName;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);

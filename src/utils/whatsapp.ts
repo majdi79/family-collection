@@ -207,3 +207,79 @@ export function buildContactAdminMessage(params: {
 
   return lines.join('\n');
 }
+
+export interface DetailedMonthSummary {
+  monthKey: string;
+  membersCount: number;
+  paidCount: number;
+  partialCount: number;
+  unpaidCount: number;
+  expectedTotal: number;
+  paidTotal: number;
+  remainingTotal: number;
+  rate: number;
+}
+
+export function buildDetailedReportMessage(params: {
+  fundName: string;
+  fromMonth: string;
+  toMonth: string;
+  monthSummaries: DetailedMonthSummary[];
+  memberSummaries: GroupPeriodMemberSummary[];
+  currency: string;
+  statusFilterLabel?: string;
+  memberFilterLabel?: string;
+}): string {
+  const isSingleMonth = params.fromMonth === params.toMonth;
+  const periodTitle = isSingleMonth
+    ? `شهر ${formatMonthArabic(params.fromMonth)}`
+    : `من ${formatMonthArabic(params.fromMonth)} إلى ${formatMonthArabic(params.toMonth)}`;
+
+  const totalExpected = params.monthSummaries.reduce((s, m) => s + m.expectedTotal, 0);
+  const totalPaid = params.monthSummaries.reduce((s, m) => s + m.paidTotal, 0);
+  const totalRemaining = params.monthSummaries.reduce((s, m) => s + m.remainingTotal, 0);
+  const rate = totalExpected > 0 ? Math.min(100, Math.round((totalPaid / totalExpected) * 100)) : 0;
+
+  const lines: string[] = [
+    `*التقرير المفصل — ${params.fundName}*`,
+    `الفترة: ${periodTitle}`,
+  ];
+
+  if (params.memberFilterLabel && params.memberFilterLabel !== 'جميع الأفراد') {
+    lines.push(`الفرد: ${params.memberFilterLabel}`);
+  }
+  if (params.statusFilterLabel && params.statusFilterLabel !== 'جميع الحالات') {
+    lines.push(`الحالة: ${params.statusFilterLabel}`);
+  }
+
+  lines.push(
+    '——————————————',
+    `*الملخص المالي:*`,
+    `• إجمالي المطلوب: ${formatAmount(totalExpected, params.currency)}`,
+    `• إجمالي المحصّل: ${formatAmount(totalPaid, params.currency)} (${rate}%)`,
+    `• إجمالي المتبقي: ${formatAmount(totalRemaining, params.currency)}`
+  );
+
+  if (params.monthSummaries.length > 0) {
+    lines.push('', `*تفصيل الأشهر (${params.monthSummaries.length}):*`);
+    params.monthSummaries.forEach((m) => {
+      lines.push(
+        `• ${formatMonthArabic(m.monthKey)}: محصّل ${formatAmount(m.paidTotal, params.currency)} من ${formatAmount(m.expectedTotal, params.currency)} (${m.rate}%) · مسدد ${m.paidCount}/${m.membersCount}`
+      );
+    });
+  }
+
+  if (params.memberSummaries.length > 0) {
+    lines.push('', `*ملخص الأفراد (${params.memberSummaries.length}):*`);
+    params.memberSummaries.forEach((row) => {
+      const statusPart =
+        row.remainingTotal <= 0
+          ? `✓ مكتمل (${formatAmount(row.paidTotal, params.currency)})`
+          : `مدفوع ${formatAmount(row.paidTotal, params.currency)} · متبقي ${formatAmount(row.remainingTotal, params.currency)}`;
+      lines.push(`• ${row.member.name}: ${statusPart}`);
+    });
+  }
+
+  lines.push('——————————————', 'شكراً لتعاون الجميع وبارك الله فيكم.');
+  return lines.join('\n');
+}

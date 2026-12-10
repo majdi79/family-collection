@@ -43,4 +43,14 @@
     margin: 0 !important;
     max-width: 100% !important;
   }
+  .print-avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  thead {
+    display: table-header-group;
+  }
+  tfoot {
+    display: table-footer-group;
+  }
 }
