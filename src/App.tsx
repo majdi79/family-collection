@@ -1277,7 +1277,7 @@ export default function App() {
           </div>
         </header>
 
-        <main className="flex-1 max-w-6xl w-full mx-auto px-4 lg:px-8 py-5 lg:py-7 pb-24 lg:pb-10 space-y-5">
+        <main className="flex-1 max-w-6xl w-full mx-auto px-4 lg:px-8 py-5 lg:py-7 pb-8 lg:pb-10 space-y-5">
           {permissions.isPersonalScopeOnly && !dataLoading && (
             <div className="bg-teal-50/80 border border-teal-200 rounded-xl px-4 py-3 text-xs text-teal-900 flex flex-wrap items-center justify-between gap-2.5 no-print">
               <span>
@@ -1429,6 +1429,15 @@ export default function App() {
             )}
           </Suspense>
         </main>
+
+        <footer className="border-t border-slate-200 bg-white/80 mt-auto pb-20 lg:pb-0">
+          <div className="max-w-6xl mx-auto px-4 lg:px-8 py-3.5 text-xs text-slate-500 flex flex-wrap items-center justify-between gap-2">
+            <span>{activeFund.fundName}</span>
+            <span className="font-medium text-slate-600">
+              جميع الحقوق محفوظة © {new Date().getFullYear()} عائلة الجمري - باربار
+            </span>
+          </div>
+        </footer>
       </div>
 
       {/* Mobile Fixed Bottom Tab Bar */}

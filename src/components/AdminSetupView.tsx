@@ -516,7 +516,9 @@ export const AdminSetupView: React.FC<AdminSetupViewProps> = ({ onGoToLogin }) =
       <footer className="border-t border-slate-200 bg-white">
         <div className="max-w-5xl mx-auto px-6 py-4 text-xs text-slate-500 flex flex-wrap items-center justify-between gap-2">
           <span>صندوق العائلة · تهيئة مدير النظام الأول</span>
-          <span>مسار لمرة واحدة (/admin-setup) · محمي بقفل ذري في PostgreSQL</span>
+          <span className="font-medium text-slate-600">
+            جميع الحقوق محفوظة © {new Date().getFullYear()} عائلة الجمري - باربار
+          </span>
         </div>
       </footer>
     </div>

@@ -908,6 +908,9 @@ export const LoginView: React.FC<LoginViewProps> = ({
       <footer className="border-t border-slate-200 bg-white">
         <div className="max-w-6xl mx-auto px-6 py-4 text-xs text-slate-500 flex flex-wrap items-center justify-between gap-2">
           <span>صندوق العائلة · دخول مجاني برقم الجوال البحريني (+973)</span>
+          <span className="font-medium text-slate-600">
+            جميع الحقوق محفوظة © {new Date().getFullYear()} عائلة الجمري - باربار
+          </span>
         </div>
       </footer>
     </div>
