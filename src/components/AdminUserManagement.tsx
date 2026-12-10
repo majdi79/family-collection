@@ -11,6 +11,7 @@ import {
   Search,
   Shield,
   ShieldAlert,
+  ShieldCheck,
   Trash2,
   UserCheck,
   UserPlus,
@@ -47,6 +48,7 @@ import {
   ALL_USER_ROLES,
   ROLE_LABELS,
 } from '../utils/permissions';
+import { RolePermissionsMatrix } from './RolePermissionsMatrix';
 
 interface AdminUserManagementProps {
   members: FamilyMember[];
@@ -123,8 +125,9 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
   const [roleFilter, setRoleFilter] = useState<'all' | UserRole>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | AccountStatus>('all');
 
-  // Create user form
+  // Create user form & admin-only role permissions guide
   const [showCreateForm, setShowCreateForm] = useState(false);
+  const [showRolePermissions, setShowRolePermissions] = useState(false);
   const [newFullName, setNewFullName] = useState('');
   const [newPhone, setNewPhone] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -609,7 +612,21 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
             الجلسات النشطة.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {currentProfile?.role === 'admin' && (
+            <button
+              type="button"
+              onClick={() => setShowRolePermissions((v) => !v)}
+              className={`h-9 px-3 text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                showRolePermissions
+                  ? 'bg-teal-900 text-white'
+                  : 'bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-900'
+              }`}
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>{showRolePermissions ? 'إخفاء صلاحيات الأدوار' : 'صلاحيات الأدوار'}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => {
@@ -632,6 +649,11 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Admin-only Role Permissions Matrix */}
+      {showRolePermissions && currentProfile?.role === 'admin' && (
+        <RolePermissionsMatrix currentProfile={currentProfile} users={users} />
+      )}
 
       {/* Summary Stats Strip */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">

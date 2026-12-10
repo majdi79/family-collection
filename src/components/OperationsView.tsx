@@ -336,7 +336,7 @@ export const OperationsView: React.FC<OperationsViewProps> = ({
       </div>
 
       {/* Admin-only Full User Management Console (lazy loaded) */}
-      {permissions.canManageUsers && (
+      {permissions.canManageUsers && currentProfile?.role === 'admin' && (
         <Suspense
           fallback={
             <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-xs text-slate-500">
