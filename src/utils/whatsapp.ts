@@ -1,5 +1,8 @@
 import { FamilyMember } from '../types';
 import {
+  BEREAVEMENT_FUND_NAME,
+  BEREAVEMENT_MONTHLY_DEDUCTION,
+  computeBereavementSplit,
   formatAmount,
   formatMonthArabic,
   getStatusLabelArabic,
@@ -74,6 +77,11 @@ export interface GroupPeriodMemberSummary {
   expectedTotal: number;
   paidTotal: number;
   remainingTotal: number;
+  bereavementExpectedTotal?: number;
+  bereavementPaidTotal?: number;
+  bereavementRemainingTotal?: number;
+  netFundExpectedTotal?: number;
+  netFundPaidTotal?: number;
 }
 
 export type ManagementRoleTag = 'admin' | 'supervisor';
@@ -111,6 +119,19 @@ export function buildGroupReportMessage(params: {
   const fullyPaid = params.memberSummaries.filter((r) => r.remainingTotal <= 0 && r.expectedTotal > 0);
   const withBalance = params.memberSummaries.filter((r) => r.remainingTotal > 0);
 
+  const totalBereavementExpected = params.memberSummaries.reduce(
+    (s, r) => s + (r.bereavementExpectedTotal ?? 0),
+    0
+  );
+  const totalBereavementPaid = params.memberSummaries.reduce(
+    (s, r) => s + (r.bereavementPaidTotal ?? 0),
+    0
+  );
+  const totalNetPaid = Math.max(
+    0,
+    Math.round((totalPaid - totalBereavementPaid) * 1000) / 1000
+  );
+
   const lines: string[] = [
     `*تقرير ${params.fundName}*`,
     `الفترة: ${periodTitle}`,
@@ -118,7 +139,13 @@ export function buildGroupReportMessage(params: {
     `*ملخص التحصيل:*`,
     `• إجمالي المطلوب: ${formatAmount(totalExpected, params.currency)}`,
     `• إجمالي المحصّل: ${formatAmount(totalPaid, params.currency)} (${rate}%)`,
-    `• المتبقي: ${formatAmount(totalRemaining, params.currency)}`,
+    ...(totalBereavementExpected > 0
+      ? [
+          `• مخصوم لـ (${BEREAVEMENT_FUND_NAME} — ${BEREAVEMENT_MONTHLY_DEDUCTION} ${params.currency}/مشترك): ${formatAmount(totalBereavementPaid, params.currency)} من ${formatAmount(totalBereavementExpected, params.currency)}`,
+          `• صافي ${params.fundName} بعد الخصم: ${formatAmount(totalNetPaid, params.currency)}`,
+        ]
+      : []),
+    `• المتبقي للتحصيل: ${formatAmount(totalRemaining, params.currency)}`,
     `• الملتزمون بالكامل: ${fullyPaid.length} من ${params.memberSummaries.length}`,
   ];
 
@@ -170,14 +197,21 @@ export function buildIndividualReportMessage(params: {
     ? `${params.member.name} (${params.memberRoleLabel})`
     : params.member.name;
 
+  const totalBereavementPaid = params.entries.reduce((s, e) => s + e.bereavementPaid, 0);
+  const totalNetPaid = params.entries.reduce((s, e) => s + e.netFundPaid, 0);
+  const monthlySplit = computeBereavementSplit(
+    params.member.monthlyAmount,
+    params.member.monthlyAmount
+  );
+
   const lines: string[] = [
     `السلام عليكم *${memberDisplayName}*،`,
     `إليك كشف اشتراكاتك في *${params.fundName}*`,
     `الفترة: ${periodTitle}`,
     '——————————————',
-    `• الاشتراك الشهري المقرر: ${formatAmount(params.member.monthlyAmount, params.currency)}`,
+    `• الاشتراك الشهري المقرر: ${formatAmount(params.member.monthlyAmount, params.currency)} (منها ${formatAmount(monthlySplit.bereavementExpected, params.currency)} لـ ${BEREAVEMENT_FUND_NAME})`,
     `• إجمالي المطلوب للفترة: ${formatAmount(totalExpected, params.currency)}`,
-    `• إجمالي المدفوع: ${formatAmount(totalPaid, params.currency)}`,
+    `• إجمالي المدفوع: ${formatAmount(totalPaid, params.currency)} (وفاة: ${formatAmount(totalBereavementPaid, params.currency)} · صافي الصندوق: ${formatAmount(totalNetPaid, params.currency)})`,
     `• الرصيد المتبقي: ${formatAmount(totalRemaining, params.currency)}`,
   ];
 
@@ -244,6 +278,9 @@ export interface DetailedMonthSummary {
   paidTotal: number;
   remainingTotal: number;
   rate: number;
+  bereavementExpectedTotal?: number;
+  bereavementPaidTotal?: number;
+  netFundPaidTotal?: number;
 }
 
 export function buildDetailedReportMessage(params: {
@@ -279,11 +316,30 @@ export function buildDetailedReportMessage(params: {
     lines.push(`الحالة: ${params.statusFilterLabel}`);
   }
 
+  const totalBereavementExpected = params.monthSummaries.reduce(
+    (s, m) => s + (m.bereavementExpectedTotal ?? 0),
+    0
+  );
+  const totalBereavementPaid = params.monthSummaries.reduce(
+    (s, m) => s + (m.bereavementPaidTotal ?? 0),
+    0
+  );
+  const totalNetPaid = Math.max(
+    0,
+    Math.round((totalPaid - totalBereavementPaid) * 1000) / 1000
+  );
+
   lines.push(
     '——————————————',
     `*الملخص المالي:*`,
     `• إجمالي المطلوب: ${formatAmount(totalExpected, params.currency)}`,
     `• إجمالي المحصّل: ${formatAmount(totalPaid, params.currency)} (${rate}%)`,
+    ...(totalBereavementExpected > 0
+      ? [
+          `• استقطاع ${BEREAVEMENT_FUND_NAME} (${BEREAVEMENT_MONTHLY_DEDUCTION} ${params.currency}/مشترك): ${formatAmount(totalBereavementPaid, params.currency)} من ${formatAmount(totalBereavementExpected, params.currency)}`,
+          `• صافي ${params.fundName} بعد الخصم: ${formatAmount(totalNetPaid, params.currency)}`,
+        ]
+      : []),
     `• إجمالي المتبقي: ${formatAmount(totalRemaining, params.currency)}`
   );
 
@@ -309,5 +365,118 @@ export function buildDetailedReportMessage(params: {
   }
 
   lines.push('——————————————', 'شكراً لتعاون الجميع وبارك الله فيكم.');
+  return lines.join('\n');
+}
+
+export interface BereavementMonthSummaryRow {
+  monthKey: string;
+  subscribersCount: number;
+  deductedSubscribersCount: number;
+  grossPaidTotal: number;
+  bereavementExpectedTotal: number;
+  bereavementPaidTotal: number;
+  bereavementRemainingTotal: number;
+  netFundPaidTotal: number;
+  cumulativeBereavementPaid: number;
+}
+
+export interface BereavementMemberSummaryRow {
+  member: FamilyMember;
+  monthsCount: number;
+  deductedMonthsCount: number;
+  grossPaidTotal: number;
+  bereavementExpectedTotal: number;
+  bereavementPaidTotal: number;
+  bereavementRemainingTotal: number;
+  netFundPaidTotal: number;
+}
+
+export function buildBereavementReportMessage(params: {
+  mainFundName: string;
+  fromMonth: string;
+  toMonth: string;
+  monthSummaries: BereavementMonthSummaryRow[];
+  memberSummaries: BereavementMemberSummaryRow[];
+  currency: string;
+  includePaidList?: boolean;
+  includeUnpaidList?: boolean;
+  memberRoles?: Record<string, ManagementRoleTag>;
+}): string {
+  const isSingleMonth = params.fromMonth === params.toMonth;
+  const periodTitle = isSingleMonth
+    ? `شهر ${formatMonthArabic(params.fromMonth)}`
+    : `من ${formatMonthArabic(params.fromMonth)} إلى ${formatMonthArabic(params.toMonth)}`;
+
+  const totalBereavementExpected = params.memberSummaries.reduce(
+    (s, r) => s + r.bereavementExpectedTotal,
+    0
+  );
+  const totalBereavementPaid = params.memberSummaries.reduce(
+    (s, r) => s + r.bereavementPaidTotal,
+    0
+  );
+  const totalBereavementRemaining = params.memberSummaries.reduce(
+    (s, r) => s + r.bereavementRemainingTotal,
+    0
+  );
+  const totalGrossPaid = params.memberSummaries.reduce((s, r) => s + r.grossPaidTotal, 0);
+  const totalNetFundPaid = params.memberSummaries.reduce((s, r) => s + r.netFundPaidTotal, 0);
+  const rate =
+    totalBereavementExpected > 0
+      ? Math.min(100, Math.round((totalBereavementPaid / totalBereavementExpected) * 100))
+      : 0;
+
+  const fullyDeducted = params.memberSummaries.filter(
+    (r) => r.bereavementRemainingTotal <= 0 && r.bereavementExpectedTotal > 0
+  );
+  const pendingDeduction = params.memberSummaries.filter((r) => r.bereavementRemainingTotal > 0);
+
+  const lines: string[] = [
+    `*تقرير ${BEREAVEMENT_FUND_NAME}*`,
+    `الاستقطاع الشهري: ${formatAmount(BEREAVEMENT_MONTHLY_DEDUCTION, params.currency)} من كل مشترك`,
+    `الفترة: ${periodTitle}`,
+    '——————————————',
+    `*ملخص ${BEREAVEMENT_FUND_NAME}:*`,
+    `• المقرر للصندوق: ${formatAmount(totalBereavementExpected, params.currency)}`,
+    `• المحصّل الفعلي بالصندوق: ${formatAmount(totalBereavementPaid, params.currency)} (${rate}%)`,
+    `• المتبقي غير المحصّل: ${formatAmount(totalBereavementRemaining, params.currency)}`,
+    `• عدد المشتركين المشمولين: ${params.memberSummaries.length}`,
+    '——————————————',
+    `*مطابقة التوزيع مع ${params.mainFundName}:*`,
+    `• إجمالي الاشتراكات المحصّلة قبل الخصم: ${formatAmount(totalGrossPaid, params.currency)}`,
+    `• حصة ${BEREAVEMENT_FUND_NAME}: ${formatAmount(totalBereavementPaid, params.currency)}`,
+    `• صافي ${params.mainFundName} بعد الخصم: ${formatAmount(totalNetFundPaid, params.currency)}`,
+  ];
+
+  if (!isSingleMonth && params.monthSummaries.length > 1) {
+    lines.push('', `*تفصيل الاستقطاع حسب الأشهر (${params.monthSummaries.length}):*`);
+    params.monthSummaries.forEach((m) => {
+      lines.push(
+        `• ${formatMonthArabic(m.monthKey)}: ${formatAmount(m.bereavementPaidTotal, params.currency)} من ${formatAmount(m.bereavementExpectedTotal, params.currency)} (${m.deductedSubscribersCount}/${m.subscribersCount} مشترك)`
+      );
+    });
+  }
+
+  if (params.includePaidList && fullyDeducted.length > 0) {
+    lines.push('', `*المستقطع منهم بالكامل (${fullyDeducted.length}):*`);
+    fullyDeducted.forEach((row) => {
+      const displayName = formatMemberNameWithRole(row.member, params.memberRoles);
+      lines.push(
+        `✓ ${displayName} — ${formatAmount(row.bereavementPaidTotal, params.currency)} (${row.deductedMonthsCount} ${row.deductedMonthsCount === 1 ? 'شهر' : 'أشهر'})`
+      );
+    });
+  }
+
+  if (params.includeUnpaidList && pendingDeduction.length > 0) {
+    lines.push('', `*لم يُحصّل استقطاعهم بعد (${pendingDeduction.length}):*`);
+    pendingDeduction.forEach((row) => {
+      const displayName = formatMemberNameWithRole(row.member, params.memberRoles);
+      lines.push(
+        `• ${displayName} — متبقي ${formatAmount(row.bereavementRemainingTotal, params.currency)}`
+      );
+    });
+  }
+
+  lines.push('——————————————', 'جزاكم الله خيراً وتقبل الله من الجميع.');
   return lines.join('\n');
 }

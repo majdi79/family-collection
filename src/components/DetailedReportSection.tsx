@@ -14,6 +14,8 @@ import {
 } from 'lucide-react';
 import { FamilyMember, PaymentStatus, UserFund } from '../types';
 import {
+  BEREAVEMENT_FUND_NAME,
+  BEREAVEMENT_MONTHLY_DEDUCTION,
   formatAmount,
   formatMonthArabic,
   formatShortDateArabic,
@@ -95,6 +97,9 @@ export const DetailedReportSection: React.FC<DetailedReportSectionProps> = ({
     const expected = entries.reduce((s, e) => s + e.expectedAmount, 0);
     const paid = entries.reduce((s, e) => s + e.paidAmount, 0);
     const remaining = entries.reduce((s, e) => s + e.remainingAmount, 0);
+    const bereavementExpected = entries.reduce((s, e) => s + e.bereavementExpected, 0);
+    const bereavementPaid = entries.reduce((s, e) => s + e.bereavementPaid, 0);
+    const netFundPaid = entries.reduce((s, e) => s + e.netFundPaid, 0);
     const rate = expected > 0 ? Math.min(100, Math.round((paid / expected) * 100)) : 0;
     const paidCount = entries.filter((e) => e.status === 'paid').length;
     const partialCount = entries.filter((e) => e.status === 'partial').length;
@@ -104,6 +109,9 @@ export const DetailedReportSection: React.FC<DetailedReportSectionProps> = ({
       expected,
       paid,
       remaining,
+      bereavementExpected,
+      bereavementPaid,
+      netFundPaid,
       rate,
       paidCount,
       partialCount,
@@ -448,6 +456,28 @@ export const DetailedReportSection: React.FC<DetailedReportSectionProps> = ({
               {summaryStats.unpaidCount}
             </p>
           </div>
+        </div>
+
+        {/* 2 BHD Bereavement Deduction & Net Main Fund Summary Bar */}
+        <div className="px-5 py-2.5 bg-teal-50/50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="text-slate-700">
+            مخصوم لـ <strong>{BEREAVEMENT_FUND_NAME}</strong> ({formatAmount(BEREAVEMENT_MONTHLY_DEDUCTION, fund.currency)}/مشترك شهرياً):{' '}
+            <strong className="font-mono text-teal-800" dir="ltr">
+              {formatAmount(summaryStats.bereavementPaid, fund.currency)}
+            </strong>{' '}
+            <span className="text-slate-500">
+              من{' '}
+              <span className="font-mono" dir="ltr">
+                {formatAmount(summaryStats.bereavementExpected, fund.currency)}
+              </span>
+            </span>
+          </span>
+          <span className="text-slate-700">
+            صافي <strong>{fund.fundName}</strong> بعد الخصم:{' '}
+            <strong className="font-mono text-emerald-700" dir="ltr">
+              {formatAmount(summaryStats.netFundPaid, fund.currency)}
+            </strong>
+          </span>
         </div>
 
         {/* Empty State */}

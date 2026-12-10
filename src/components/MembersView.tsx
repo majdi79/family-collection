@@ -2,7 +2,12 @@ import React, { useMemo, useState } from 'react';
 import { Edit3, FileText, Phone, Search, UserPlus } from 'lucide-react';
 import type { ManagementSubscriber } from '../supabase';
 import { FamilyMember, MonthlyPayment, UserFund } from '../types';
-import { formatAmount, formatMonthArabic } from '../utils/format';
+import {
+  BEREAVEMENT_FUND_NAME,
+  computeBereavementSplit,
+  formatAmount,
+  formatMonthArabic,
+} from '../utils/format';
 import {
   ManagementEnrollmentBanner,
   ManagementRoleBadge,
@@ -45,6 +50,18 @@ export const MembersView: React.FC<MembersViewProps> = ({
   const monthlyRecurringTotal = useMemo(
     () => activeMembers.reduce((sum, m) => sum + m.monthlyAmount, 0),
     [activeMembers]
+  );
+  const monthlyBereavementTotal = useMemo(
+    () =>
+      activeMembers.reduce(
+        (sum, m) => sum + computeBereavementSplit(m.monthlyAmount, m.monthlyAmount).bereavementExpected,
+        0
+      ),
+    [activeMembers]
+  );
+  const monthlyNetFundTotal = useMemo(
+    () => Math.max(0, Math.round((monthlyRecurringTotal - monthlyBereavementTotal) * 1000) / 1000),
+    [monthlyRecurringTotal, monthlyBereavementTotal]
   );
 
   const totalPaidByMember = useMemo(() => {
@@ -98,7 +115,16 @@ export const MembersView: React.FC<MembersViewProps> = ({
           <p className="text-2xl font-bold font-mono tabular-nums text-teal-700 mt-1" dir="ltr">
             {formatAmount(monthlyRecurringTotal, fund.currency)}
           </p>
-          <p className="text-xs text-slate-500 mt-1">لجميع الأفراد النشطين شهرياً</p>
+          <p className="text-[11px] text-slate-500 mt-1">
+            منها{' '}
+            <span className="font-mono font-semibold text-teal-800" dir="ltr">
+              {formatAmount(monthlyBereavementTotal, fund.currency)}
+            </span>{' '}
+            لـ ({BEREAVEMENT_FUND_NAME}) · الصافي{' '}
+            <span className="font-mono font-semibold text-emerald-700" dir="ltr">
+              {formatAmount(monthlyNetFundTotal, fund.currency)}
+            </span>
+          </p>
         </div>
 
         <div className="p-4 sm:p-5 flex items-center justify-between sm:justify-end">
@@ -204,8 +230,28 @@ export const MembersView: React.FC<MembersViewProps> = ({
                         <td className="px-4 py-3.5 text-left font-mono tabular-nums text-slate-600" dir="ltr">
                           {member.phone || <span className="text-slate-400 font-sans">غير مسجل</span>}
                         </td>
-                        <td className="px-4 py-3.5 text-left font-mono tabular-nums font-semibold text-slate-900" dir="ltr">
-                          {formatAmount(member.monthlyAmount, fund.currency)}
+                        <td className="px-4 py-3.5 text-left" dir="ltr">
+                          <div className="font-mono tabular-nums font-semibold text-slate-900">
+                            {formatAmount(member.monthlyAmount, fund.currency)}
+                          </div>
+                          {member.monthlyAmount > 0 && (() => {
+                            const split = computeBereavementSplit(
+                              member.monthlyAmount,
+                              member.monthlyAmount
+                            );
+                            return (
+                              <div className="text-[11px] text-slate-500 mt-0.5 font-sans" dir="rtl">
+                                وفاة:{' '}
+                                <span className="font-mono text-teal-800" dir="ltr">
+                                  {formatAmount(split.bereavementExpected, fund.currency)}
+                                </span>{' '}
+                                · صافي:{' '}
+                                <span className="font-mono text-emerald-700" dir="ltr">
+                                  {formatAmount(split.netFundExpected, fund.currency)}
+                                </span>
+                              </div>
+                            );
+                          })()}
                         </td>
                         <td className="px-4 py-3.5 text-left font-mono tabular-nums text-emerald-700" dir="ltr">
                           {formatAmount(lifetimePaid, fund.currency)}

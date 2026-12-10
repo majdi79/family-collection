@@ -3,6 +3,8 @@ import { Check, Copy, FileSpreadsheet, MessageCircle, Printer, Search, UserCheck
 import { ActivityLogEntry, FamilyMember, MonthlyPayment, UserFund, UserRole } from '../types';
 import {
   addMonths,
+  BEREAVEMENT_FUND_NAME,
+  BEREAVEMENT_MONTHLY_DEDUCTION,
   formatAmount,
   formatMonthArabic,
   formatShortDateArabic,
@@ -14,6 +16,9 @@ import {
   sanitizePhoneForWhatsApp,
 } from '../utils/format';
 import {
+  BereavementMemberSummaryRow,
+  BereavementMonthSummaryRow,
+  buildBereavementReportMessage,
   buildDetailedReportMessage,
   buildGroupReportMessage,
   buildIndividualReportMessage,
@@ -23,6 +28,10 @@ import {
 } from '../utils/whatsapp';
 import { ROLE_LABELS } from '../utils/permissions';
 import type { AdminWhatsAppContact, ManagementSubscriber } from '../supabase';
+import {
+  BereavementDeductionFilter,
+  BereavementFundReportSection,
+} from './BereavementFundReportSection';
 import { ContactManagementButtons } from './ContactManagementButtons';
 import { DetailedReportSection, DetailedStatusFilter } from './DetailedReportSection';
 import {
@@ -53,10 +62,18 @@ interface ReportsViewProps {
     monthlyAmount: number;
     startMonth: string;
   }) => Promise<void>;
+  initialReportMode?: ReportMode;
+  initialReportModeNonce?: number;
   onNotify: (msg: string) => void;
 }
 
-type ReportMode = 'monthly' | 'period' | 'individual' | 'detailed' | 'my-report';
+export type ReportMode =
+  | 'monthly'
+  | 'period'
+  | 'individual'
+  | 'detailed'
+  | 'bereavement'
+  | 'my-report';
 
 export const ReportsView: React.FC<ReportsViewProps> = ({
   fund,
@@ -77,11 +94,22 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   unenrolledManagementSubscribers = [],
   canEnrollManagement = false,
   onEnrollManagementSubscribers,
+  initialReportMode,
+  initialReportModeNonce = 0,
   onNotify,
 }) => {
   const personalOnly = isPersonalScopeOnly || !canViewGroupReports;
   const currentMonth = getCurrentMonthKey();
-  const [mode, setMode] = useState<ReportMode>(personalOnly ? 'individual' : 'monthly');
+  const [mode, setMode] = useState<ReportMode>(
+    personalOnly ? 'individual' : initialReportMode || 'monthly'
+  );
+  const [bereavementPeriodType, setBereavementPeriodType] = useState<'monthly' | 'period'>(
+    'monthly'
+  );
+  const [bereavementMemberFilterId, setBereavementMemberFilterId] = useState<string>('all');
+  const [bereavementDeductionFilter, setBereavementDeductionFilter] =
+    useState<BereavementDeductionFilter>('all');
+  const [bereavementSearchQuery, setBereavementSearchQuery] = useState('');
   const [myReportStyle, setMyReportStyle] = useState<'summary' | 'detailed'>('detailed');
   const [manualOwnMemberId, setManualOwnMemberId] = useState<string>('');
   const [singleMonth, setSingleMonth] = useState(selectedMonth);
@@ -97,6 +125,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const [includeUnpaidList, setIncludeUnpaidList] = useState(true);
   const [copied, setCopied] = useState(false);
   const [exportingExcel, setExportingExcel] = useState(false);
+
+  useEffect(() => {
+    if (!personalOnly && initialReportMode) {
+      setMode(initialReportMode);
+    }
+  }, [personalOnly, initialReportMode, initialReportModeNonce]);
 
   const effectiveMode: ReportMode = personalOnly
     ? mode === 'detailed'
@@ -149,7 +183,20 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     ) {
       setDetailedMemberFilterId('all');
     }
-  }, [personalOnly, linkedMemberId, members, selectedMemberId, detailedMemberFilterId]);
+      if (
+        bereavementMemberFilterId !== 'all' &&
+        !members.some((m) => m.id === bereavementMemberFilterId)
+      ) {
+        setBereavementMemberFilterId('all');
+      }
+  }, [
+    personalOnly,
+    linkedMemberId,
+    members,
+    selectedMemberId,
+    detailedMemberFilterId,
+    bereavementMemberFilterId,
+  ]);
 
   const paymentLookup = useMemo(() => {
     const map = new Map<string, MonthlyPayment>();
@@ -159,8 +206,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     return map;
   }, [payments]);
 
-  const effectiveFrom = effectiveMode === 'monthly' ? singleMonth : fromMonth;
-  const effectiveTo = effectiveMode === 'monthly' ? singleMonth : toMonth;
+  const isSingleMonthSelection =
+    effectiveMode === 'monthly' ||
+    (effectiveMode === 'bereavement' && bereavementPeriodType === 'monthly');
+  const effectiveFrom = isSingleMonthSelection ? singleMonth : fromMonth;
+  const effectiveTo = isSingleMonthSelection ? singleMonth : toMonth;
   const rangeMonths = useMemo(
     () => getMonthsBetween(effectiveFrom, effectiveTo),
     [effectiveFrom, effectiveTo]
@@ -176,6 +226,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       let expectedTotal = 0;
       let paidTotal = 0;
       let remainingTotal = 0;
+      let bereavementExpectedTotal = 0;
+      let bereavementPaidTotal = 0;
+      let bereavementRemainingTotal = 0;
+      let netFundExpectedTotal = 0;
+      let netFundPaidTotal = 0;
 
       rangeMonths.forEach((mKey) => {
         const payment = paymentLookup.get(`${member.id}_${mKey}`);
@@ -186,6 +241,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         expectedTotal += entry.expectedAmount;
         paidTotal += entry.paidAmount;
         remainingTotal += entry.remainingAmount;
+        bereavementExpectedTotal += entry.bereavementExpected;
+        bereavementPaidTotal += entry.bereavementPaid;
+        bereavementRemainingTotal += entry.bereavementRemaining;
+        netFundExpectedTotal += entry.netFundExpected;
+        netFundPaidTotal += entry.netFundPaid;
       });
 
       if (monthsCount > 0) {
@@ -196,6 +256,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           expectedTotal,
           paidTotal,
           remainingTotal,
+          bereavementExpectedTotal,
+          bereavementPaidTotal,
+          bereavementRemainingTotal,
+          netFundExpectedTotal,
+          netFundPaidTotal,
         });
       }
     });
@@ -320,6 +385,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       const expectedTotal = mEntries.reduce((s, e) => s + e.expectedAmount, 0);
       const paidTotal = mEntries.reduce((s, e) => s + e.paidAmount, 0);
       const remainingTotal = mEntries.reduce((s, e) => s + e.remainingAmount, 0);
+      const bereavementExpectedTotal = mEntries.reduce((s, e) => s + e.bereavementExpected, 0);
+      const bereavementPaidTotal = mEntries.reduce((s, e) => s + e.bereavementPaid, 0);
+      const netFundPaidTotal = mEntries.reduce((s, e) => s + e.netFundPaid, 0);
       const rate = expectedTotal > 0 ? Math.min(100, Math.round((paidTotal / expectedTotal) * 100)) : 0;
       summaries.push({
         monthKey: mKey,
@@ -331,6 +399,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         paidTotal,
         remainingTotal,
         rate,
+        bereavementExpectedTotal,
+        bereavementPaidTotal,
+        netFundPaidTotal,
       });
     });
     return summaries;
@@ -347,6 +418,15 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         existing.expectedTotal += entry.expectedAmount;
         existing.paidTotal += entry.paidAmount;
         existing.remainingTotal += entry.remainingAmount;
+        existing.bereavementExpectedTotal =
+          (existing.bereavementExpectedTotal ?? 0) + entry.bereavementExpected;
+        existing.bereavementPaidTotal =
+          (existing.bereavementPaidTotal ?? 0) + entry.bereavementPaid;
+        existing.bereavementRemainingTotal =
+          (existing.bereavementRemainingTotal ?? 0) + entry.bereavementRemaining;
+        existing.netFundExpectedTotal =
+          (existing.netFundExpectedTotal ?? 0) + entry.netFundExpected;
+        existing.netFundPaidTotal = (existing.netFundPaidTotal ?? 0) + entry.netFundPaid;
       } else {
         map.set(entry.member.id, {
           member: entry.member,
@@ -355,11 +435,124 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           expectedTotal: entry.expectedAmount,
           paidTotal: entry.paidAmount,
           remainingTotal: entry.remainingAmount,
+          bereavementExpectedTotal: entry.bereavementExpected,
+          bereavementPaidTotal: entry.bereavementPaid,
+          bereavementRemainingTotal: entry.bereavementRemaining,
+          netFundExpectedTotal: entry.netFundExpected,
+          netFundPaidTotal: entry.netFundPaid,
         });
       }
     });
     return Array.from(map.values());
   }, [personalOnly, isMyReportMode, detailedEntries]);
+
+  // Bereavement Support Fund ("صندوق دعم حالات الوفاة") dedicated report entries & summaries
+  const bereavementEntries = useMemo(() => {
+    if (personalOnly) return [];
+    const normalizedQuery = bereavementSearchQuery.trim().toLowerCase();
+    const scopedMembers =
+      bereavementMemberFilterId === 'all'
+        ? members
+        : members.filter((m) => m.id === bereavementMemberFilterId);
+
+    const rows: ReturnType<typeof resolveMemberMonthEntry>[] = [];
+    rangeMonths.forEach((mKey) => {
+      scopedMembers.forEach((member) => {
+        const payment = paymentLookup.get(`${member.id}_${mKey}`);
+        if (!isMemberApplicableForMonth(member, mKey, payment)) return;
+        const entry = resolveMemberMonthEntry(member, mKey, payment);
+        if (
+          bereavementDeductionFilter === 'deducted' &&
+          entry.bereavementPaid < entry.bereavementExpected
+        ) {
+          return;
+        }
+        if (bereavementDeductionFilter === 'pending' && entry.bereavementRemaining <= 0) {
+          return;
+        }
+        if (normalizedQuery) {
+          const haystack = `${member.name} ${member.relation} ${member.phone} ${formatMonthArabic(mKey)} ${mKey}`.toLowerCase();
+          if (!haystack.includes(normalizedQuery)) return;
+        }
+        rows.push(entry);
+      });
+    });
+    return rows;
+  }, [
+    personalOnly,
+    bereavementSearchQuery,
+    bereavementMemberFilterId,
+    members,
+    rangeMonths,
+    paymentLookup,
+    bereavementDeductionFilter,
+  ]);
+
+  const bereavementMonthSummaries: BereavementMonthSummaryRow[] = useMemo(() => {
+    if (personalOnly) return [];
+    const summaries: BereavementMonthSummaryRow[] = [];
+    let cumulative = 0;
+    rangeMonths.forEach((mKey) => {
+      const mEntries = bereavementEntries.filter((e) => e.monthKey === mKey);
+      if (mEntries.length === 0) return;
+      const bereavementExpectedTotal = mEntries.reduce((s, e) => s + e.bereavementExpected, 0);
+      const bereavementPaidTotal = mEntries.reduce((s, e) => s + e.bereavementPaid, 0);
+      const bereavementRemainingTotal = mEntries.reduce((s, e) => s + e.bereavementRemaining, 0);
+      const grossPaidTotal = mEntries.reduce((s, e) => s + e.paidAmount, 0);
+      const netFundPaidTotal = mEntries.reduce((s, e) => s + e.netFundPaid, 0);
+      const deductedSubscribersCount = mEntries.filter(
+        (e) => e.bereavementExpected > 0 && e.bereavementRemaining <= 0
+      ).length;
+      cumulative = Math.round((cumulative + bereavementPaidTotal) * 1000) / 1000;
+      summaries.push({
+        monthKey: mKey,
+        subscribersCount: mEntries.length,
+        deductedSubscribersCount,
+        grossPaidTotal,
+        bereavementExpectedTotal,
+        bereavementPaidTotal,
+        bereavementRemainingTotal,
+        netFundPaidTotal,
+        cumulativeBereavementPaid: cumulative,
+      });
+    });
+    return summaries;
+  }, [personalOnly, rangeMonths, bereavementEntries]);
+
+  const bereavementMemberSummaries: BereavementMemberSummaryRow[] = useMemo(() => {
+    if (personalOnly) return [];
+    const map = new Map<string, BereavementMemberSummaryRow>();
+    bereavementEntries.forEach((entry) => {
+      const isDeducted = entry.bereavementExpected > 0 && entry.bereavementRemaining <= 0;
+      const existing = map.get(entry.member.id);
+      if (existing) {
+        existing.monthsCount += 1;
+        if (isDeducted) existing.deductedMonthsCount += 1;
+        existing.grossPaidTotal += entry.paidAmount;
+        existing.bereavementExpectedTotal += entry.bereavementExpected;
+        existing.bereavementPaidTotal += entry.bereavementPaid;
+        existing.bereavementRemainingTotal += entry.bereavementRemaining;
+        existing.netFundPaidTotal += entry.netFundPaid;
+      } else {
+        map.set(entry.member.id, {
+          member: entry.member,
+          monthsCount: 1,
+          deductedMonthsCount: isDeducted ? 1 : 0,
+          grossPaidTotal: entry.paidAmount,
+          bereavementExpectedTotal: entry.bereavementExpected,
+          bereavementPaidTotal: entry.bereavementPaid,
+          bereavementRemainingTotal: entry.bereavementRemaining,
+          netFundPaidTotal: entry.netFundPaid,
+        });
+      }
+    });
+    return Array.from(map.values());
+  }, [personalOnly, bereavementEntries]);
+
+  const bereavementMemberFilterLabel = useMemo(() => {
+    if (bereavementMemberFilterId === 'all') return 'جميع المشتركين';
+    return members.find((m) => m.id === bereavementMemberFilterId)?.name || 'مشترك محدد';
+  }, [bereavementMemberFilterId, members]);
 
   const detailedMemberFilterLabel = useMemo(() => {
     if (personalOnly || isMyReportMode) return selectedMember?.name || '';
@@ -372,14 +565,42 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       const expected = individualEntries.reduce((s, e) => s + e.expectedAmount, 0);
       const paid = individualEntries.reduce((s, e) => s + e.paidAmount, 0);
       const remaining = individualEntries.reduce((s, e) => s + e.remainingAmount, 0);
+      const bereavementExpected = individualEntries.reduce((s, e) => s + e.bereavementExpected, 0);
+      const bereavementPaid = individualEntries.reduce((s, e) => s + e.bereavementPaid, 0);
+      const netFundPaid = individualEntries.reduce((s, e) => s + e.netFundPaid, 0);
       const rate = expected > 0 ? Math.min(100, Math.round((paid / expected) * 100)) : 0;
-      return { expected, paid, remaining, rate };
+      return {
+        expected,
+        paid,
+        remaining,
+        rate,
+        bereavementExpected,
+        bereavementPaid,
+        netFundPaid,
+      };
     }
     const expected = groupMemberSummaries.reduce((s, r) => s + r.expectedTotal, 0);
     const paid = groupMemberSummaries.reduce((s, r) => s + r.paidTotal, 0);
     const remaining = groupMemberSummaries.reduce((s, r) => s + r.remainingTotal, 0);
+    const bereavementExpected = groupMemberSummaries.reduce(
+      (s, r) => s + (r.bereavementExpectedTotal ?? 0),
+      0
+    );
+    const bereavementPaid = groupMemberSummaries.reduce(
+      (s, r) => s + (r.bereavementPaidTotal ?? 0),
+      0
+    );
+    const netFundPaid = groupMemberSummaries.reduce((s, r) => s + (r.netFundPaidTotal ?? 0), 0);
     const rate = expected > 0 ? Math.min(100, Math.round((paid / expected) * 100)) : 0;
-    return { expected, paid, remaining, rate };
+    return {
+      expected,
+      paid,
+      remaining,
+      rate,
+      bereavementExpected,
+      bereavementPaid,
+      netFundPaid,
+    };
   }, [isIndividualScope, individualEntries, groupMemberSummaries]);
 
   const enrolledManagementMembers = useMemo(() => {
@@ -438,6 +659,20 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         memberRoleLabel: selectedRoleLabel,
       });
     }
+    if (effectiveMode === 'bereavement') {
+      if (personalOnly) return '';
+      return buildBereavementReportMessage({
+        mainFundName: fund.fundName,
+        fromMonth: effectiveFrom,
+        toMonth: effectiveTo,
+        monthSummaries: bereavementMonthSummaries,
+        memberSummaries: bereavementMemberSummaries,
+        currency: fund.currency,
+        includePaidList,
+        includeUnpaidList,
+        memberRoles: memberRoleMap,
+      });
+    }
     if (effectiveMode === 'detailed') {
       if (personalOnly) return '';
       return buildDetailedReportMessage({
@@ -491,6 +726,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     groupMemberSummaries,
     detailedMonthSummaries,
     detailedMemberSummaries,
+    bereavementMonthSummaries,
+    bereavementMemberSummaries,
     detailedStatusFilter,
     detailedMemberFilterLabel,
     includePaidList,
@@ -611,6 +848,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   { id: 'period', label: 'تقرير لفترة محددة' },
                   { id: 'individual', label: 'تقرير فردي' },
                   { id: 'detailed', label: 'تقرير مفصل' },
+                  { id: 'bereavement', label: BEREAVEMENT_FUND_NAME },
                   ...(showMyReportTab
                     ? [{ id: 'my-report' as const, label: 'تقريري الشخصي' }]
                     : []),
@@ -632,7 +870,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             </div>
           )}
 
-          {effectiveMode !== 'monthly' && (
+          {!isSingleMonthSelection && (
             <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
@@ -733,8 +971,48 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           </div>
         )}
 
-        <div className={`grid grid-cols-1 gap-3 ${isRenderingDetailedView ? 'sm:grid-cols-2 lg:grid-cols-4' : 'sm:grid-cols-3'}`}>
-          {effectiveMode === 'monthly' ? (
+        {effectiveMode === 'bereavement' && !personalOnly && (
+          <div className="bg-teal-50/70 border border-teal-200 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <div className="text-xs sm:text-sm font-bold text-teal-950">
+                تقارير {BEREAVEMENT_FUND_NAME} (استقطاع {formatAmount(BEREAVEMENT_MONTHLY_DEDUCTION, fund.currency)} شهرياً من كل مشترك)
+              </div>
+              <p className="text-[11px] text-teal-900/80">
+                يُخصم {formatAmount(BEREAVEMENT_MONTHLY_DEDUCTION, fund.currency)} شهرياً بشكل تلقائي من اشتراك كل مشترك ويُضاف إلى {BEREAVEMENT_FUND_NAME}، ويُرحّل الباقي كصافي لصندوق العائلة.
+              </p>
+            </div>
+            <div className="inline-flex items-center gap-1 p-1 bg-white border border-teal-200 rounded-lg self-start shrink-0">
+              {(
+                [
+                  { id: 'monthly', label: 'تقرير شهري' },
+                  { id: 'period', label: 'فترة محددة / تراكمي' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setBereavementPeriodType(opt.id)}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                    bereavementPeriodType === opt.id
+                      ? 'bg-teal-700 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div
+          className={`grid grid-cols-1 gap-3 ${
+            isRenderingDetailedView || effectiveMode === 'bereavement'
+              ? 'sm:grid-cols-2 lg:grid-cols-4'
+              : 'sm:grid-cols-3'
+          }`}
+        >
+          {isSingleMonthSelection ? (
             <div>
               <label className="block text-xs font-medium text-slate-500 mb-1">الشهر المطلوب</label>
               <input
@@ -848,6 +1126,45 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               </select>
             </div>
           )}
+
+          {effectiveMode === 'bereavement' && !personalOnly && (
+            <>
+              <div>
+                <label className="block text-xs font-medium text-slate-500 mb-1">
+                  تصفية حسب المشترك
+                </label>
+                <select
+                  value={bereavementMemberFilterId}
+                  onChange={(e) => setBereavementMemberFilterId(e.target.value)}
+                  className="w-full h-11 px-3 rounded-lg border border-slate-300 text-sm text-slate-900 bg-white"
+                >
+                  <option value="all">جميع المشتركين ({members.length})</option>
+                  {members.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.name}
+                      {getMemberOptionSuffix(m.id)} ({formatAmount(m.monthlyAmount, fund.currency)})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-500 mb-1">
+                  حالة تحصيل الاستقطاع
+                </label>
+                <select
+                  value={bereavementDeductionFilter}
+                  onChange={(e) =>
+                    setBereavementDeductionFilter(e.target.value as BereavementDeductionFilter)
+                  }
+                  className="w-full h-11 px-3 rounded-lg border border-slate-300 text-sm text-slate-900 bg-white"
+                >
+                  <option value="all">جميع الحالات</option>
+                  <option value="deducted">تم تحصيل الاستقطاع (2 د.ب)</option>
+                  <option value="pending">لم يُحصّل بعد</option>
+                </select>
+              </div>
+            </>
+          )}
         </div>
 
         {effectiveMode === 'individual' && !personalOnly && enrolledManagementMembers.length > 0 && (
@@ -885,17 +1202,25 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           </div>
         )}
 
-        {isRenderingDetailedView && (
+        {(isRenderingDetailedView || effectiveMode === 'bereavement') && (
           <div className="relative">
             <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="search"
-              value={detailedSearchQuery}
-              onChange={(e) => setDetailedSearchQuery(e.target.value)}
+              value={
+                effectiveMode === 'bereavement' ? bereavementSearchQuery : detailedSearchQuery
+              }
+              onChange={(e) =>
+                effectiveMode === 'bereavement'
+                  ? setBereavementSearchQuery(e.target.value)
+                  : setDetailedSearchQuery(e.target.value)
+              }
               placeholder={
-                personalOnly || isMyReportMode
-                  ? 'ابحث بالشهر أو الملاحظة أو التاريخ...'
-                  : 'ابحث باسم الفرد أو صلة القرابة أو الملاحظة أو الشهر...'
+                effectiveMode === 'bereavement'
+                  ? 'ابحث باسم المشترك أو صلة القرابة أو الشهر في صندوق دعم حالات الوفاة...'
+                  : personalOnly || isMyReportMode
+                    ? 'ابحث بالشهر أو الملاحظة أو التاريخ...'
+                    : 'ابحث باسم الفرد أو صلة القرابة أو الملاحظة أو الشهر...'
               }
               className="w-full h-10 pr-10 pl-3 rounded-lg border border-slate-300 text-sm text-slate-900 placeholder:text-slate-400"
             />
@@ -913,6 +1238,53 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             أو أضف نفسك في تبويب «أفراد العائلة» ثم اربط حسابك من «الإدارة والسجل ← إدارة المستخدمين».
           </p>
         </div>
+      ) : effectiveMode === 'bereavement' && !personalOnly ? (
+        <BereavementFundReportSection
+          fund={fund}
+          fromMonth={effectiveFrom}
+          toMonth={effectiveTo}
+          rangeMonths={rangeMonths}
+          entries={bereavementEntries}
+          monthSummaries={bereavementMonthSummaries}
+          memberSummaries={bereavementMemberSummaries}
+          deductionFilter={bereavementDeductionFilter}
+          memberFilterLabel={bereavementMemberFilterLabel}
+          includePaidList={includePaidList}
+          includeUnpaidList={includeUnpaidList}
+          onChangeIncludePaidList={setIncludePaidList}
+          onChangeIncludeUnpaidList={setIncludeUnpaidList}
+          canExportExcel={canExportExcel}
+          canSendWhatsAppReports={canSendWhatsAppReports}
+          exportingExcel={exportingExcel}
+          whatsappText={whatsappText}
+          whatsappUrl={whatsappUrl}
+          copied={copied}
+          adminContact={adminContact}
+          senderName={senderDisplayName}
+          memberRoleMap={memberRoleMap}
+          onCopy={handleCopy}
+          onExportExcel={async () => {
+            setExportingExcel(true);
+            try {
+              const { exportBereavementReportToExcel } = await import('../utils/excel');
+              exportBereavementReportToExcel({
+                fund,
+                members,
+                payments,
+                fromMonth: effectiveFrom,
+                toMonth: effectiveTo,
+                memberFilterId: bereavementMemberFilterId,
+                deductionFilter: bereavementDeductionFilter,
+                searchQuery: bereavementSearchQuery,
+              });
+              onNotify(`تم تصدير تقرير ${BEREAVEMENT_FUND_NAME} إلى Excel بنجاح.`);
+            } catch {
+              onNotify('تعذّر تصدير ملف Excel. يرجى المحاولة مجدداً.');
+            } finally {
+              setExportingExcel(false);
+            }
+          }}
+        />
       ) : isRenderingDetailedView ? (
         <DetailedReportSection
           fund={fund}
@@ -1026,6 +1398,28 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 {formatAmount(totals.remaining, fund.currency)}
               </p>
             </div>
+          </div>
+
+          {/* 2 BHD Bereavement Fund Deduction & Net Main Fund Split Strip */}
+          <div className="px-5 py-2.5 bg-teal-50/50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-slate-700">
+              مخصوم لـ <strong>{BEREAVEMENT_FUND_NAME}</strong> ({formatAmount(BEREAVEMENT_MONTHLY_DEDUCTION, fund.currency)}/مشترك شهرياً):{' '}
+              <strong className="font-mono text-teal-800" dir="ltr">
+                {formatAmount(totals.bereavementPaid, fund.currency)}
+              </strong>{' '}
+              <span className="text-slate-500">
+                من{' '}
+                <span className="font-mono" dir="ltr">
+                  {formatAmount(totals.bereavementExpected, fund.currency)}
+                </span>
+              </span>
+            </span>
+            <span className="text-slate-700">
+              صافي <strong>{fund.fundName}</strong> بعد الخصم:{' '}
+              <strong className="font-mono text-emerald-700" dir="ltr">
+                {formatAmount(totals.netFundPaid, fund.currency)}
+              </strong>
+            </span>
           </div>
 
           {/* Report Breakdown Table */}

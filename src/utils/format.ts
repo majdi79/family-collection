@@ -201,7 +201,52 @@ export function getStatusLabelArabic(status: PaymentStatus): string {
   }
 }
 
-export interface ResolvedMonthEntry {
+export const BEREAVEMENT_FUND_NAME = 'صندوق دعم حالات الوفاة';
+export const BEREAVEMENT_MONTHLY_DEDUCTION = 2;
+
+export interface BereavementAllocation {
+  bereavementExpected: number;
+  bereavementPaid: number;
+  bereavementRemaining: number;
+  netFundExpected: number;
+  netFundPaid: number;
+  netFundRemaining: number;
+}
+
+function roundCurrency(val: number): number {
+  return Math.round(val * 1000) / 1000;
+}
+
+/**
+ * Splits a single member's monthly subscription into:
+ * - 2 BHD monthly deduction allocated to "صندوق دعم حالات الوفاة" (capped at expectedAmount)
+ * - Remaining net amount allocated to the main family fund
+ */
+export function computeBereavementSplit(
+  expectedAmount: number,
+  paidAmount: number
+): BereavementAllocation {
+  const safeExpected = Math.max(0, expectedAmount);
+  const safePaid = Math.max(0, paidAmount);
+  const bereavementExpected =
+    safeExpected > 0 ? roundCurrency(Math.min(BEREAVEMENT_MONTHLY_DEDUCTION, safeExpected)) : 0;
+  const bereavementPaid = roundCurrency(Math.min(bereavementExpected, safePaid));
+  const bereavementRemaining = roundCurrency(Math.max(0, bereavementExpected - bereavementPaid));
+  const netFundExpected = roundCurrency(Math.max(0, safeExpected - bereavementExpected));
+  const netFundPaid = roundCurrency(Math.max(0, safePaid - bereavementPaid));
+  const netFundRemaining = roundCurrency(Math.max(0, netFundExpected - netFundPaid));
+
+  return {
+    bereavementExpected,
+    bereavementPaid,
+    bereavementRemaining,
+    netFundExpected,
+    netFundPaid,
+    netFundRemaining,
+  };
+}
+
+export interface ResolvedMonthEntry extends BereavementAllocation {
   member: FamilyMember;
   monthKey: string;
   payment?: MonthlyPayment;
@@ -234,12 +279,13 @@ export function resolveMemberMonthEntry(
 ): ResolvedMonthEntry {
   const expectedAmount = payment ? payment.expectedAmount : member.monthlyAmount;
   const paidAmount = payment ? payment.paidAmount : 0;
-  const remainingAmount = Math.max(0, Math.round((expectedAmount - paidAmount) * 1000) / 1000);
+  const remainingAmount = Math.max(0, roundCurrency(expectedAmount - paidAmount));
   const status: PaymentStatus = payment
     ? payment.status
     : expectedAmount <= 0
       ? 'paid'
       : 'unpaid';
+  const split = computeBereavementSplit(expectedAmount, paidAmount);
 
   return {
     member,
@@ -251,6 +297,7 @@ export function resolveMemberMonthEntry(
     status,
     paidDate: payment?.paidDate ?? '',
     note: payment?.note ?? '',
+    ...split,
   };
 }
 

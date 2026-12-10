@@ -1,5 +1,8 @@
 import { ActivityLogEntry, FamilyMember, MonthlyPayment, UserFund } from '../types';
 import {
+  BEREAVEMENT_FUND_NAME,
+  BEREAVEMENT_MONTHLY_DEDUCTION,
+  computeBereavementSplit,
   formatMonthArabic,
   getCurrentMonthKey,
   getMonthsBetween,
@@ -72,6 +75,8 @@ export function exportFundToExcel(params: ExportFundToExcelParams): void {
       buildCell('رقم الهاتف', 'String', 'Header'),
       buildCell(`المطلوب (${fund.currency})`, 'String', 'Header'),
       buildCell(`المدفوع (${fund.currency})`, 'String', 'Header'),
+      buildCell(`استقطاع دعم الوفاة (${fund.currency})`, 'String', 'Header'),
+      buildCell(`صافي الصندوق (${fund.currency})`, 'String', 'Header'),
       buildCell(`المتبقي (${fund.currency})`, 'String', 'Header'),
       buildCell('الحالة', 'String', 'Header'),
       buildCell('تاريخ الدفع', 'String', 'Header'),
@@ -90,6 +95,8 @@ export function exportFundToExcel(params: ExportFundToExcelParams): void {
           buildCell(m.phone),
           buildCell(entry.expectedAmount, 'Number'),
           buildCell(entry.paidAmount, 'Number'),
+          buildCell(entry.bereavementPaid, 'Number'),
+          buildCell(entry.netFundPaid, 'Number'),
           buildCell(entry.remainingAmount, 'Number'),
           buildCell(getStatusLabelArabic(entry.status)),
           buildCell(entry.paidDate),
@@ -329,6 +336,20 @@ export function exportPersonalMemberToExcel(params: ExportPersonalMemberToExcelP
       buildCell(totalPaid, 'Number'),
     ]),
     buildRow([
+      buildCell(`المستقطع لـ ${BEREAVEMENT_FUND_NAME} (${fund.currency})`, 'String', 'Header'),
+      buildCell(
+        periodEntries.reduce((sum, e) => sum + e.bereavementPaid, 0),
+        'Number'
+      ),
+    ]),
+    buildRow([
+      buildCell(`صافي ${fund.fundName} بعد الخصم (${fund.currency})`, 'String', 'Header'),
+      buildCell(
+        periodEntries.reduce((sum, e) => sum + e.netFundPaid, 0),
+        'Number'
+      ),
+    ]),
+    buildRow([
       buildCell(`إجمالي المتبقي (${fund.currency})`, 'String', 'Header'),
       buildCell(totalRemaining, 'Number'),
     ]),
@@ -552,8 +573,22 @@ export function exportDetailedReportToExcel(params: ExportDetailedReportToExcelP
       buildCell(totalExpected, 'Number'),
     ]),
     buildRow([
-      buildCell(`إجمالي المحصّل (${fund.currency})`, 'String', 'Header'),
+      buildCell(`إجمالي المحصّل قبل الخصم (${fund.currency})`, 'String', 'Header'),
       buildCell(totalPaid, 'Number'),
+    ]),
+    buildRow([
+      buildCell(`حصة ${BEREAVEMENT_FUND_NAME} المحصّلة (${fund.currency})`, 'String', 'Header'),
+      buildCell(
+        detailedEntries.reduce((s, e) => s + e.bereavementPaid, 0),
+        'Number'
+      ),
+    ]),
+    buildRow([
+      buildCell(`صافي ${fund.fundName} بعد الخصم (${fund.currency})`, 'String', 'Header'),
+      buildCell(
+        detailedEntries.reduce((s, e) => s + e.netFundPaid, 0),
+        'Number'
+      ),
     ]),
     buildRow([
       buildCell(`إجمالي المتبقي (${fund.currency})`, 'String', 'Header'),
@@ -751,4 +786,283 @@ function downloadWorkbookXml(sheets: string[], fileName: string): void {
   link.click();
   document.body.removeChild(link);
   setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+export interface ExportBereavementReportToExcelParams {
+  fund: UserFund;
+  members: FamilyMember[];
+  payments: MonthlyPayment[];
+  fromMonth: string;
+  toMonth: string;
+  memberFilterId?: string;
+  deductionFilter?: 'all' | 'deducted' | 'pending';
+  searchQuery?: string;
+}
+
+/**
+ * Exports a dedicated 4-sheet Excel report specifically for "صندوق دعم حالات الوفاة"
+ * (2 BHD monthly deduction per subscriber) and its reconciliation with the main family fund.
+ */
+export function exportBereavementReportToExcel(
+  params: ExportBereavementReportToExcelParams
+): void {
+  const {
+    fund,
+    members,
+    payments,
+    fromMonth,
+    toMonth,
+    memberFilterId = 'all',
+    deductionFilter = 'all',
+    searchQuery = '',
+  } = params;
+
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const rangeMonths = getMonthsBetween(fromMonth, toMonth);
+
+  const paymentLookup = new Map<string, MonthlyPayment>();
+  payments.forEach((p) => {
+    paymentLookup.set(`${p.memberId}_${p.monthKey}`, p);
+  });
+
+  const scopedMembers = members.filter((m) => {
+    if (memberFilterId !== 'all' && m.id !== memberFilterId) return false;
+    return true;
+  });
+
+  const entries: ReturnType<typeof resolveMemberMonthEntry>[] = [];
+  rangeMonths.forEach((mKey) => {
+    scopedMembers.forEach((member) => {
+      const payment = paymentLookup.get(`${member.id}_${mKey}`);
+      if (!isMemberApplicableForMonth(member, mKey, payment)) return;
+      const entry = resolveMemberMonthEntry(member, mKey, payment);
+      if (deductionFilter === 'deducted' && entry.bereavementPaid < entry.bereavementExpected) {
+        return;
+      }
+      if (deductionFilter === 'pending' && entry.bereavementRemaining <= 0) {
+        return;
+      }
+      if (normalizedQuery) {
+        const haystack = `${member.name} ${member.relation} ${member.phone} ${formatMonthArabic(mKey)} ${mKey}`.toLowerCase();
+        if (!haystack.includes(normalizedQuery)) return;
+      }
+      entries.push(entry);
+    });
+  });
+
+  const totalGrossExpected = entries.reduce((s, e) => s + e.expectedAmount, 0);
+  const totalGrossPaid = entries.reduce((s, e) => s + e.paidAmount, 0);
+  const totalBereavementExpected = entries.reduce((s, e) => s + e.bereavementExpected, 0);
+  const totalBereavementPaid = entries.reduce((s, e) => s + e.bereavementPaid, 0);
+  const totalBereavementRemaining = entries.reduce((s, e) => s + e.bereavementRemaining, 0);
+  const totalNetExpected = entries.reduce((s, e) => s + e.netFundExpected, 0);
+  const totalNetPaid = entries.reduce((s, e) => s + e.netFundPaid, 0);
+  const bereavementRate =
+    totalBereavementExpected > 0
+      ? Math.min(100, Math.round((totalBereavementPaid / totalBereavementExpected) * 100))
+      : 0;
+  const uniqueSubscribers = new Set(entries.map((e) => e.member.id)).size;
+
+  // Sheet 1: Bereavement Fund Executive Summary
+  const summaryRows: string[] = [
+    buildRow([buildCell(`تقرير ${BEREAVEMENT_FUND_NAME}`, 'String', 'Header')]),
+    buildRow([
+      buildCell('الصندوق الأساسي', 'String', 'Header'),
+      buildCell(fund.fundName),
+    ]),
+    buildRow([
+      buildCell('قيمة الاستقطاع الشهري لكل مشترك', 'String', 'Header'),
+      buildCell(`${BEREAVEMENT_MONTHLY_DEDUCTION} ${fund.currency}`),
+    ]),
+    buildRow([
+      buildCell('الفترة', 'String', 'Header'),
+      buildCell(
+        fromMonth === toMonth
+          ? formatMonthArabic(fromMonth)
+          : `من ${formatMonthArabic(fromMonth)} إلى ${formatMonthArabic(toMonth)}`
+      ),
+    ]),
+    buildRow([
+      buildCell('عدد الأشهر المشمولة', 'String', 'Header'),
+      buildCell(rangeMonths.length, 'Number'),
+    ]),
+    buildRow([
+      buildCell('عدد المشتركين المشمولين', 'String', 'Header'),
+      buildCell(uniqueSubscribers, 'Number'),
+    ]),
+    buildRow([
+      buildCell(`المقرر لـ ${BEREAVEMENT_FUND_NAME} (${fund.currency})`, 'String', 'Header'),
+      buildCell(totalBereavementExpected, 'Number'),
+    ]),
+    buildRow([
+      buildCell(`المحصّل في ${BEREAVEMENT_FUND_NAME} (${fund.currency})`, 'String', 'Header'),
+      buildCell(totalBereavementPaid, 'Number'),
+    ]),
+    buildRow([
+      buildCell(`المتبقي لـ ${BEREAVEMENT_FUND_NAME} (${fund.currency})`, 'String', 'Header'),
+      buildCell(totalBereavementRemaining, 'Number'),
+    ]),
+    buildRow([
+      buildCell('نسبة تحصيل استقطاع دعم الوفاة (%)', 'String', 'Header'),
+      buildCell(bereavementRate, 'Number'),
+    ]),
+    buildRow([
+      buildCell(`إجمالي الاشتراكات العامة المطلوبة (${fund.currency})`, 'String', 'Header'),
+      buildCell(totalGrossExpected, 'Number'),
+    ]),
+    buildRow([
+      buildCell(`إجمالي الاشتراكات العامة المحصّلة (${fund.currency})`, 'String', 'Header'),
+      buildCell(totalGrossPaid, 'Number'),
+    ]),
+    buildRow([
+      buildCell(`صافي ${fund.fundName} المقرر بعد الخصم (${fund.currency})`, 'String', 'Header'),
+      buildCell(totalNetExpected, 'Number'),
+    ]),
+    buildRow([
+      buildCell(`صافي ${fund.fundName} المحصّل بعد الخصم (${fund.currency})`, 'String', 'Header'),
+      buildCell(totalNetPaid, 'Number'),
+    ]),
+  ];
+
+  // Sheet 2: Monthly & Cumulative Bereavement Breakdown
+  const monthRows: string[] = [
+    buildRow([
+      buildCell('الشهر', 'String', 'Header'),
+      buildCell('رمز الشهر', 'String', 'Header'),
+      buildCell('عدد المشتركين', 'String', 'Header'),
+      buildCell('المستقطع منهم بالكامل', 'String', 'Header'),
+      buildCell(`إجمالي المحصّل العام (${fund.currency})`, 'String', 'Header'),
+      buildCell(`المقرر لدعم الوفاة (${fund.currency})`, 'String', 'Header'),
+      buildCell(`المحصّل لدعم الوفاة (${fund.currency})`, 'String', 'Header'),
+      buildCell(`المتبقي لدعم الوفاة (${fund.currency})`, 'String', 'Header'),
+      buildCell(`الرصيد التراكمي لدعم الوفاة (${fund.currency})`, 'String', 'Header'),
+      buildCell(`صافي ${fund.fundName} (${fund.currency})`, 'String', 'Header'),
+    ]),
+  ];
+
+  let cumulativeBereavement = 0;
+  rangeMonths.forEach((mKey) => {
+    const mEntries = entries.filter((e) => e.monthKey === mKey);
+    if (mEntries.length === 0) return;
+    const mGrossPaid = mEntries.reduce((s, e) => s + e.paidAmount, 0);
+    const mBerExpected = mEntries.reduce((s, e) => s + e.bereavementExpected, 0);
+    const mBerPaid = mEntries.reduce((s, e) => s + e.bereavementPaid, 0);
+    const mBerRemaining = mEntries.reduce((s, e) => s + e.bereavementRemaining, 0);
+    const mNetPaid = mEntries.reduce((s, e) => s + e.netFundPaid, 0);
+    const deductedCount = mEntries.filter(
+      (e) => e.bereavementExpected > 0 && e.bereavementRemaining <= 0
+    ).length;
+    cumulativeBereavement = Math.round((cumulativeBereavement + mBerPaid) * 1000) / 1000;
+
+    monthRows.push(
+      buildRow([
+        buildCell(formatMonthArabic(mKey)),
+        buildCell(mKey),
+        buildCell(mEntries.length, 'Number'),
+        buildCell(deductedCount, 'Number'),
+        buildCell(mGrossPaid, 'Number'),
+        buildCell(mBerExpected, 'Number'),
+        buildCell(mBerPaid, 'Number'),
+        buildCell(mBerRemaining, 'Number'),
+        buildCell(cumulativeBereavement, 'Number'),
+        buildCell(mNetPaid, 'Number'),
+      ])
+    );
+  });
+
+  // Sheet 3: Per-Subscriber Bereavement Contributions
+  const subscriberRows: string[] = [
+    buildRow([
+      buildCell('المشترك', 'String', 'Header'),
+      buildCell('صلة القرابة', 'String', 'Header'),
+      buildCell('رقم الهاتف', 'String', 'Header'),
+      buildCell(`الاشتراك الشهري (${fund.currency})`, 'String', 'Header'),
+      buildCell(`الاستقطاع الشهري لدعم الوفاة (${fund.currency})`, 'String', 'Header'),
+      buildCell('عدد الأشهر', 'String', 'Header'),
+      buildCell('الأشهر المستقطعة', 'String', 'Header'),
+      buildCell(`إجمالي المدفوع العام (${fund.currency})`, 'String', 'Header'),
+      buildCell(`المقرر لدعم الوفاة (${fund.currency})`, 'String', 'Header'),
+      buildCell(`المحصّل لدعم الوفاة (${fund.currency})`, 'String', 'Header'),
+      buildCell(`المتبقي لدعم الوفاة (${fund.currency})`, 'String', 'Header'),
+      buildCell(`الصافي لصندوق العائلة (${fund.currency})`, 'String', 'Header'),
+    ]),
+  ];
+
+  scopedMembers.forEach((member) => {
+    const mEntries = entries.filter((e) => e.member.id === member.id);
+    if (mEntries.length === 0) return;
+    const monthlySplit = computeBereavementSplit(member.monthlyAmount, member.monthlyAmount);
+    const mGrossPaid = mEntries.reduce((s, e) => s + e.paidAmount, 0);
+    const mBerExpected = mEntries.reduce((s, e) => s + e.bereavementExpected, 0);
+    const mBerPaid = mEntries.reduce((s, e) => s + e.bereavementPaid, 0);
+    const mBerRemaining = mEntries.reduce((s, e) => s + e.bereavementRemaining, 0);
+    const mNetPaid = mEntries.reduce((s, e) => s + e.netFundPaid, 0);
+    const deductedMonths = mEntries.filter(
+      (e) => e.bereavementExpected > 0 && e.bereavementRemaining <= 0
+    ).length;
+
+    subscriberRows.push(
+      buildRow([
+        buildCell(member.name),
+        buildCell(member.relation || '-'),
+        buildCell(member.phone || '-'),
+        buildCell(member.monthlyAmount, 'Number'),
+        buildCell(monthlySplit.bereavementExpected, 'Number'),
+        buildCell(mEntries.length, 'Number'),
+        buildCell(deductedMonths, 'Number'),
+        buildCell(mGrossPaid, 'Number'),
+        buildCell(mBerExpected, 'Number'),
+        buildCell(mBerPaid, 'Number'),
+        buildCell(mBerRemaining, 'Number'),
+        buildCell(mNetPaid, 'Number'),
+      ])
+    );
+  });
+
+  // Sheet 4: Detailed Monthly Ledger
+  const detailRows: string[] = [
+    buildRow([
+      buildCell('الشهر', 'String', 'Header'),
+      buildCell('رمز الشهر', 'String', 'Header'),
+      buildCell('المشترك', 'String', 'Header'),
+      buildCell(`المقرر العام (${fund.currency})`, 'String', 'Header'),
+      buildCell(`المدفوع العام (${fund.currency})`, 'String', 'Header'),
+      buildCell(`مقرر دعم الوفاة (${fund.currency})`, 'String', 'Header'),
+      buildCell(`محصّل دعم الوفاة (${fund.currency})`, 'String', 'Header'),
+      buildCell(`متبقي دعم الوفاة (${fund.currency})`, 'String', 'Header'),
+      buildCell(`صافي الصندوق (${fund.currency})`, 'String', 'Header'),
+      buildCell('حالة الاشتراك', 'String', 'Header'),
+    ]),
+  ];
+
+  entries.forEach((entry) => {
+    detailRows.push(
+      buildRow([
+        buildCell(formatMonthArabic(entry.monthKey)),
+        buildCell(entry.monthKey),
+        buildCell(entry.member.name),
+        buildCell(entry.expectedAmount, 'Number'),
+        buildCell(entry.paidAmount, 'Number'),
+        buildCell(entry.bereavementExpected, 'Number'),
+        buildCell(entry.bereavementPaid, 'Number'),
+        buildCell(entry.bereavementRemaining, 'Number'),
+        buildCell(entry.netFundPaid, 'Number'),
+        buildCell(getStatusLabelArabic(entry.status)),
+      ])
+    );
+  });
+
+  const sheets: string[] = [
+    buildWorksheet('ملخص صندوق دعم الوفاة', summaryRows),
+    buildWorksheet('ملخص الأشهر والتراكمي', monthRows),
+    buildWorksheet('استقطاعات المشتركين', subscriberRows),
+    buildWorksheet('السجل التفصيلي للاستقطاع', detailRows),
+  ];
+
+  downloadWorkbookXml(
+    sheets,
+    fromMonth === toMonth
+      ? `bereavement-support-fund-${fromMonth}.xls`
+      : `bereavement-support-fund-${fromMonth}-to-${toMonth}.xls`
+  );
 }

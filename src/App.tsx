@@ -180,6 +180,10 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('ledger');
   const [selectedMonth, setSelectedMonth] = useState<string>(getCurrentMonthKey());
+  const [requestedReportMode, setRequestedReportMode] = useState<'bereavement' | undefined>(
+    undefined
+  );
+  const [requestedReportModeNonce, setRequestedReportModeNonce] = useState(0);
 
   // Modals state
   const [memberModalOpen, setMemberModalOpen] = useState(false);
@@ -1335,6 +1339,15 @@ export default function App() {
                 setEditingMember(member);
                 setMemberModalOpen(true);
               }}
+              onOpenBereavementReport={
+                permissions.canViewGroupReports
+                  ? () => {
+                      setRequestedReportMode('bereavement');
+                      setRequestedReportModeNonce((n) => n + 1);
+                      setActiveTab('reports');
+                    }
+                  : undefined
+              }
               onLogReminder={handleLogReminder}
             />
           )}
@@ -1406,6 +1419,8 @@ export default function App() {
                 unenrolledManagementSubscribers={unenrolledManagementSubscribers}
                 canEnrollManagement={permissions.canManageMembers}
                 onEnrollManagementSubscribers={handleEnrollManagementSubscribers}
+                initialReportMode={requestedReportMode}
+                initialReportModeNonce={requestedReportModeNonce}
                 onNotify={showToast}
               />
             )}

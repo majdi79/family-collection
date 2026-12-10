@@ -3,7 +3,10 @@ import { KeyRound, ShieldCheck, Trash2, X } from 'lucide-react';
 import { adminCreateUser, adminListUsers, adminUpdateUser } from '../supabase';
 import { FamilyMember, FIELD_LIMITS, UserProfile, UserRole } from '../types';
 import {
+  BEREAVEMENT_FUND_NAME,
   checkStrongPassword,
+  computeBereavementSplit,
+  formatAmount,
   getCurrentMonthKey,
   isValidBahrainPhone,
   normalizeBahrainPhone,
@@ -449,6 +452,28 @@ export const MemberModal: React.FC<MemberModalProps> = ({
                 );
               })}
             </div>
+
+            {monthlyAmount.trim() !== '' &&
+              Number.isFinite(Number(monthlyAmount)) &&
+              Number(monthlyAmount) > 0 && (() => {
+                const split = computeBereavementSplit(
+                  Number(monthlyAmount),
+                  Number(monthlyAmount)
+                );
+                return (
+                  <p className="text-[11px] text-teal-800 bg-teal-50/70 border border-teal-200/70 rounded-lg px-2.5 py-1.5 leading-relaxed">
+                    التوزيع الشهري التلقائي:{' '}
+                    <strong className="font-mono" dir="ltr">
+                      {formatAmount(split.bereavementExpected, currency)}
+                    </strong>{' '}
+                    لـ ({BEREAVEMENT_FUND_NAME}) +{' '}
+                    <strong className="font-mono" dir="ltr">
+                      {formatAmount(split.netFundExpected, currency)}
+                    </strong>{' '}
+                    صافي الصندوق.
+                  </p>
+                );
+              })()}
 
             {member && (
               <p className="text-[11px] text-slate-500 leading-relaxed">

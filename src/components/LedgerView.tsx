@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Edit3,
   FileText,
+  HeartHandshake,
   MessageCircle,
   Search,
   UserCog,
@@ -13,6 +14,8 @@ import {
 import { FamilyMember, MonthlyPayment, PaymentStatus, UserFund } from '../types';
 import {
   addMonths,
+  BEREAVEMENT_FUND_NAME,
+  BEREAVEMENT_MONTHLY_DEDUCTION,
   formatAmount,
   formatMonthArabic,
   formatShortDateArabic,
@@ -37,6 +40,7 @@ interface LedgerViewProps {
   onOpenMemberStatement: (member: FamilyMember) => void;
   onOpenAddMember: () => void;
   onOpenEditMember?: (member: FamilyMember) => void;
+  onOpenBereavementReport?: () => void;
   onLogReminder: (entry: ResolvedMonthEntry) => Promise<void>;
   canManageMembers: boolean;
   canRecordPayments: boolean;
@@ -58,6 +62,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
   onOpenMemberStatement,
   onOpenAddMember,
   onOpenEditMember,
+  onOpenBereavementReport,
   onLogReminder,
   canManageMembers,
   canRecordPayments,
@@ -90,6 +95,10 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
     const totalExpected = monthEntries.reduce((s, e) => s + e.expectedAmount, 0);
     const totalPaid = monthEntries.reduce((s, e) => s + e.paidAmount, 0);
     const totalRemaining = monthEntries.reduce((s, e) => s + e.remainingAmount, 0);
+    const bereavementExpected = monthEntries.reduce((s, e) => s + e.bereavementExpected, 0);
+    const bereavementPaid = monthEntries.reduce((s, e) => s + e.bereavementPaid, 0);
+    const netFundExpected = monthEntries.reduce((s, e) => s + e.netFundExpected, 0);
+    const netFundPaid = monthEntries.reduce((s, e) => s + e.netFundPaid, 0);
     const paidCount = monthEntries.filter((e) => e.status === 'paid').length;
     const partialCount = monthEntries.filter((e) => e.status === 'partial').length;
     const unpaidCount = monthEntries.filter((e) => e.status === 'unpaid').length;
@@ -98,6 +107,10 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
       totalExpected,
       totalPaid,
       totalRemaining,
+      bereavementExpected,
+      bereavementPaid,
+      netFundExpected,
+      netFundPaid,
       paidCount,
       partialCount,
       unpaidCount,
@@ -257,6 +270,58 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
           </p>
         </div>
       </div>
+
+      {/* Monthly 2 BHD Bereavement Fund Allocation Strip */}
+      {stats.totalCount > 0 && (
+        <div className="bg-teal-50/70 border border-teal-200 rounded-xl px-4 py-3 flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="flex items-start sm:items-center gap-2.5 text-xs">
+            <span className="w-8 h-8 rounded-lg bg-white border border-teal-200 text-teal-800 inline-flex items-center justify-center shrink-0">
+              <HeartHandshake className="w-4 h-4" />
+            </span>
+            <div className="space-y-0.5">
+              <div className="font-bold text-slate-900">
+                توزيع التحصيل الشهري — خصم {formatAmount(BEREAVEMENT_MONTHLY_DEDUCTION, fund.currency)} شهرياً لكل مشترك لـ ({BEREAVEMENT_FUND_NAME})
+              </div>
+              <div className="text-slate-600 flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span>
+                  محصّل <strong>{BEREAVEMENT_FUND_NAME}</strong>:{' '}
+                  <strong className="font-mono text-teal-800" dir="ltr">
+                    {formatAmount(stats.bereavementPaid, fund.currency)}
+                  </strong>{' '}
+                  من{' '}
+                  <span className="font-mono" dir="ltr">
+                    {formatAmount(stats.bereavementExpected, fund.currency)}
+                  </span>
+                </span>
+                <span aria-hidden="true" className="text-slate-300">
+                  |
+                </span>
+                <span>
+                  صافي <strong>{fund.fundName}</strong> بعد الخصم:{' '}
+                  <strong className="font-mono text-emerald-700" dir="ltr">
+                    {formatAmount(stats.netFundPaid, fund.currency)}
+                  </strong>{' '}
+                  من{' '}
+                  <span className="font-mono" dir="ltr">
+                    {formatAmount(stats.netFundExpected, fund.currency)}
+                  </span>
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {onOpenBereavementReport && (
+            <button
+              type="button"
+              onClick={onOpenBereavementReport}
+              className="h-9 px-3.5 bg-white hover:bg-teal-100/60 border border-teal-300 text-teal-900 text-xs font-semibold rounded-lg inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer self-start md:self-center"
+            >
+              <FileText className="w-3.5 h-3.5 text-teal-700" />
+              <span>تقارير {BEREAVEMENT_FUND_NAME}</span>
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Empty State when no members exist yet */}
       {members.length === 0 ? (
