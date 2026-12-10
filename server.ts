@@ -12,6 +12,7 @@ import {
   handleChangeOwnPassword,
   handleCreateUser,
   handleDeleteUser,
+  handleGetAdminContact,
   handleGetBootstrapStatus,
   handleListRecoveryRequests,
   handleListUsers,
@@ -83,6 +84,12 @@ async function startServer() {
     res.setHeader('Cache-Control', 'no-store');
     const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
     const result = await handleChangeOwnPassword(req.headers.authorization, body);
+    res.status(result.status).json(result.body);
+  });
+
+  app.get('/api/account/admin-contact', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const result = await handleGetAdminContact(req.headers.authorization);
     res.status(result.status).json(result.body);
   });
 

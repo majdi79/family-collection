@@ -13,7 +13,12 @@ import {
   resolveMemberMonthEntry,
   sanitizePhoneForWhatsApp,
 } from '../utils/format';
-import { buildIndividualReportMessage, getWhatsAppUrl } from '../utils/whatsapp';
+import {
+  buildContactAdminMessage,
+  buildIndividualReportMessage,
+  getWhatsAppUrl,
+} from '../utils/whatsapp';
+import type { AdminWhatsAppContact } from '../supabase';
 
 interface MemberStatementModalProps {
   member: FamilyMember | null;
@@ -21,6 +26,9 @@ interface MemberStatementModalProps {
   payments: MonthlyPayment[];
   initialMonth: string;
   canExportExcel?: boolean;
+  canSendWhatsAppReports?: boolean;
+  adminContact?: AdminWhatsAppContact | null;
+  currentUserName?: string;
   onClose: () => void;
   onNotify: (msg: string) => void;
 }
@@ -31,6 +39,9 @@ export const MemberStatementModal: React.FC<MemberStatementModalProps> = ({
   payments,
   initialMonth,
   canExportExcel = true,
+  canSendWhatsAppReports = true,
+  adminContact = null,
+  currentUserName = '',
   onClose,
   onNotify,
 }) => {
@@ -76,6 +87,22 @@ export const MemberStatementModal: React.FC<MemberStatementModalProps> = ({
 
   const hasValidPhone = sanitizePhoneForWhatsApp(member.phone).length >= 7;
   const whatsappUrl = getWhatsAppUrl(message, member.phone);
+
+  const hasAdminWhatsApp = Boolean(
+    adminContact?.adminPhone && sanitizePhoneForWhatsApp(adminContact.adminPhone).length >= 7
+  );
+  const contactAdminUrl =
+    hasAdminWhatsApp && adminContact
+      ? getWhatsAppUrl(
+          buildContactAdminMessage({
+            fundName: fund.fundName,
+            senderName: member.name || currentUserName || 'عضو الصندوق',
+            fromMonth,
+            toMonth,
+          }),
+          adminContact.adminPhone
+        )
+      : '';
 
   const handleCopy = async () => {
     try {
@@ -284,41 +311,59 @@ export const MemberStatementModal: React.FC<MemberStatementModalProps> = ({
             </div>
           )}
 
-          {/* WhatsApp Preview */}
-          <div className="no-print space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-700">معاينة رسالة واتساب الشخصية</span>
-              {!hasValidPhone && (
-                <span className="text-xs text-amber-700">
-                  لا يوجد رقم مسجل — سيُفتح واتساب لاختيار جهة الاتصال
-                </span>
-              )}
+          {/* WhatsApp Preview (Admin / Supervisor only) */}
+          {canSendWhatsAppReports && (
+            <div className="no-print space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-700">معاينة رسالة واتساب الشخصية</span>
+                {!hasValidPhone && (
+                  <span className="text-xs text-amber-700">
+                    لا يوجد رقم مسجل — سيُفتح واتساب لاختيار جهة الاتصال
+                  </span>
+                )}
+              </div>
+              <pre className="whitespace-pre-wrap font-sans text-xs leading-relaxed bg-slate-50 border border-slate-200 rounded-xl p-4 text-slate-800 max-h-48 overflow-y-auto">
+                {message}
+              </pre>
             </div>
-            <pre className="whitespace-pre-wrap font-sans text-xs leading-relaxed bg-slate-50 border border-slate-200 rounded-xl p-4 text-slate-800 max-h-48 overflow-y-auto">
-              {message}
-            </pre>
-          </div>
+          )}
         </div>
 
         {/* Sticky Footer Actions */}
         <div className="px-6 py-4 border-t border-slate-200 bg-white flex flex-wrap items-center gap-3 pb-safe no-print">
-          <a
-            href={whatsappUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="flex-1 min-w-[200px] h-11 px-4 bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold rounded-xl inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
-          >
-            <MessageCircle className="w-4 h-4 shrink-0" />
-            <span>{hasValidPhone ? 'إرسال شخصي عبر واتساب' : 'مشاركة عبر واتساب'}</span>
-          </a>
-          <button
-            type="button"
-            onClick={handleCopy}
-            className="h-11 px-4 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-sm font-medium rounded-xl inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
-          >
-            {copied ? <Check className="w-4 h-4 text-emerald-700" /> : <Copy className="w-4 h-4" />}
-            <span>{copied ? 'تم النسخ' : 'نسخ النص'}</span>
-          </button>
+          {canSendWhatsAppReports ? (
+            <>
+              <a
+                href={whatsappUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex-1 min-w-[200px] h-11 px-4 bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold rounded-xl inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+              >
+                <MessageCircle className="w-4 h-4 shrink-0" />
+                <span>{hasValidPhone ? 'إرسال شخصي عبر واتساب' : 'مشاركة عبر واتساب'}</span>
+              </a>
+              <button
+                type="button"
+                onClick={handleCopy}
+                className="h-11 px-4 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-sm font-medium rounded-xl inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                {copied ? <Check className="w-4 h-4 text-emerald-700" /> : <Copy className="w-4 h-4" />}
+                <span>{copied ? 'تم النسخ' : 'نسخ النص'}</span>
+              </button>
+            </>
+          ) : (
+            hasAdminWhatsApp && (
+              <a
+                href={contactAdminUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex-1 min-w-[200px] h-11 px-4 bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold rounded-xl inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+              >
+                <MessageCircle className="w-4 h-4 shrink-0" />
+                <span>مراسلة مدير الصندوق عبر واتساب</span>
+              </a>
+            )
+          )}
           {canExportExcel && (
             <button
               type="button"

@@ -14,11 +14,13 @@ import {
   sanitizePhoneForWhatsApp,
 } from '../utils/format';
 import {
+  buildContactAdminMessage,
   buildGroupReportMessage,
   buildIndividualReportMessage,
   getWhatsAppUrl,
   GroupPeriodMemberSummary,
 } from '../utils/whatsapp';
+import type { AdminWhatsAppContact } from '../supabase';
 
 interface ReportsViewProps {
   fund: UserFund;
@@ -28,8 +30,11 @@ interface ReportsViewProps {
   selectedMonth: string;
   canExportExcel: boolean;
   canViewGroupReports?: boolean;
+  canSendWhatsAppReports?: boolean;
   isPersonalScopeOnly?: boolean;
   linkedMemberId?: string | null;
+  adminContact?: AdminWhatsAppContact | null;
+  currentUserName?: string;
   onNotify: (msg: string) => void;
 }
 
@@ -43,8 +48,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   selectedMonth,
   canExportExcel,
   canViewGroupReports = true,
+  canSendWhatsAppReports = true,
   isPersonalScopeOnly = false,
   linkedMemberId = null,
+  adminContact = null,
+  currentUserName = '',
   onNotify,
 }) => {
   const personalOnly = isPersonalScopeOnly || !canViewGroupReports;
@@ -217,6 +225,22 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     effectiveMode === 'individual' &&
     selectedMember &&
     sanitizePhoneForWhatsApp(selectedMember.phone).length >= 7;
+
+  const hasAdminWhatsApp = Boolean(
+    adminContact?.adminPhone && sanitizePhoneForWhatsApp(adminContact.adminPhone).length >= 7
+  );
+
+  const contactAdminUrl = useMemo(() => {
+    if (!hasAdminWhatsApp || !adminContact) return '';
+    const senderName = selectedMember?.name || currentUserName || 'عضو الصندوق';
+    const msg = buildContactAdminMessage({
+      fundName: fund.fundName,
+      senderName,
+      fromMonth: effectiveFrom,
+      toMonth: effectiveTo,
+    });
+    return getWhatsAppUrl(msg, adminContact.adminPhone);
+  }, [hasAdminWhatsApp, adminContact, selectedMember, currentUserName, fund.fundName, effectiveFrom, effectiveTo]);
 
   const handleCopy = async () => {
     try {
@@ -567,88 +591,101 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           )}
         </div>
 
-        {/* Right 5 cols: WhatsApp Text Preview & Share Actions */}
+        {/* Right 5 cols: Admin/Supervisor WhatsApp Share OR Regular User Export + Contact Admin */}
         <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 space-y-4 no-print">
-          <div>
-            <h3 className="text-base font-bold font-display text-slate-900">
-              {effectiveMode === 'individual'
-                ? personalOnly
-                  ? 'مشاركة وتصدير تقريري الشخصي'
-                  : 'مشاركة التقرير الشخصي عبر واتساب'
-                : 'مشاركة التقرير عبر واتساب'}
-            </h3>
-            <p className="text-xs text-slate-500 mt-1">
-              {effectiveMode === 'individual' && selectedMember
-                ? personalOnly
-                  ? 'معاينة فورية لملخص اشتراكاتك الشخصية مع إمكانية النسخ أو الطباعة أو تصدير سجلك إلى Excel.'
-                  : hasPersonalPhone
-                    ? `سيتم توجيه التقرير مباشرة إلى رقم واتساب ${selectedMember.name}.`
-                    : 'لا يوجد رقم واتساب مسجل لهذا الفرد — سيُفتح واتساب لاختيار جهة الاتصال.'
-                : 'معاينة فورية للنص المنسق الجاهز للإرسال إلى مجموعة العائلة على واتساب.'}
-            </p>
-          </div>
+          {canSendWhatsAppReports ? (
+            <>
+              <div>
+                <h3 className="text-base font-bold font-display text-slate-900">
+                  {effectiveMode === 'individual'
+                    ? 'مشاركة التقرير الشخصي عبر واتساب'
+                    : 'مشاركة التقرير عبر واتساب'}
+                </h3>
+                <p className="text-xs text-slate-500 mt-1">
+                  {effectiveMode === 'individual' && selectedMember
+                    ? hasPersonalPhone
+                      ? `سيتم توجيه التقرير مباشرة إلى رقم واتساب ${selectedMember.name}.`
+                      : 'لا يوجد رقم واتساب مسجل لهذا الفرد — سيُفتح واتساب لاختيار جهة الاتصال.'
+                    : 'معاينة فورية للنص المنسق الجاهز للإرسال إلى مجموعة العائلة على واتساب.'}
+                </p>
+              </div>
 
-          {effectiveMode !== 'individual' && !personalOnly && (
-            <div className="flex flex-wrap items-center gap-4 text-xs text-slate-700">
-              <label className="inline-flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={includePaidList}
-                  onChange={(e) => setIncludePaidList(e.target.checked)}
-                  className="rounded border-slate-300 text-teal-700 focus:ring-teal-600"
-                />
-                <span>إظهار قائمة المسددين</span>
-              </label>
-              <label className="inline-flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={includeUnpaidList}
-                  onChange={(e) => setIncludeUnpaidList(e.target.checked)}
-                  className="rounded border-slate-300 text-teal-700 focus:ring-teal-600"
-                />
-                <span>إظهار المتبقي عليهم</span>
-              </label>
+              {effectiveMode !== 'individual' && !personalOnly && (
+                <div className="flex flex-wrap items-center gap-4 text-xs text-slate-700">
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={includePaidList}
+                      onChange={(e) => setIncludePaidList(e.target.checked)}
+                      className="rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+                    />
+                    <span>إظهار قائمة المسددين</span>
+                  </label>
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={includeUnpaidList}
+                      onChange={(e) => setIncludeUnpaidList(e.target.checked)}
+                      className="rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+                    />
+                    <span>إظهار المتبقي عليهم</span>
+                  </label>
+                </div>
+              )}
+
+              <pre className="whitespace-pre-wrap font-sans text-xs leading-relaxed bg-slate-50 border border-slate-200 rounded-xl p-4 text-slate-800 max-h-80 overflow-y-auto">
+                {whatsappText}
+              </pre>
+            </>
+          ) : (
+            <div>
+              <h3 className="text-base font-bold font-display text-slate-900">
+                تصدير التقرير والتواصل مع المدير
+              </h3>
+              <p className="text-xs text-slate-500 mt-1 leading-relaxed">
+                يمكنك طباعة تقريرك أو تصدير سجلك إلى Excel، أو مراسلة مدير الصندوق مباشرة عبر واتساب لأي استفسار.
+              </p>
             </div>
           )}
 
-          <pre className="whitespace-pre-wrap font-sans text-xs leading-relaxed bg-slate-50 border border-slate-200 rounded-xl p-4 text-slate-800 max-h-80 overflow-y-auto">
-            {whatsappText}
-          </pre>
-
           <div className="space-y-2.5">
-            <a
-              href={whatsappUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="w-full min-h-[46px] px-4 bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold rounded-xl inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
-            >
-              <MessageCircle className="w-4 h-4 shrink-0" />
-              <span>
-                {effectiveMode === 'individual' && hasPersonalPhone
-                  ? 'إرسال شخصي عبر واتساب'
-                  : 'مشاركة التقرير عبر واتساب'}
-              </span>
-            </a>
+            {canSendWhatsAppReports && (
+              <>
+                <a
+                  href={whatsappUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full min-h-[46px] px-4 bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold rounded-xl inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+                >
+                  <MessageCircle className="w-4 h-4 shrink-0" />
+                  <span>
+                    {effectiveMode === 'individual' && hasPersonalPhone
+                      ? 'إرسال شخصي عبر واتساب'
+                      : 'مشاركة التقرير عبر واتساب'}
+                  </span>
+                </a>
 
-            <div className="grid grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                onClick={handleCopy}
-                className="min-h-[44px] px-4 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-              >
-                {copied ? <Check className="w-4 h-4 text-emerald-700" /> : <Copy className="w-4 h-4" />}
-                <span>{copied ? 'تم النسخ' : 'نسخ النص'}</span>
-              </button>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={handleCopy}
+                    className="min-h-[44px] px-4 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    {copied ? <Check className="w-4 h-4 text-emerald-700" /> : <Copy className="w-4 h-4" />}
+                    <span>{copied ? 'تم النسخ' : 'نسخ النص'}</span>
+                  </button>
 
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="min-h-[44px] px-4 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <Printer className="w-4 h-4" />
-                <span>طباعة / PDF</span>
-              </button>
-            </div>
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="min-h-[44px] px-4 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Printer className="w-4 h-4" />
+                    <span>طباعة / PDF</span>
+                  </button>
+                </div>
+              </>
+            )}
 
             {canExportExcel && (
               <button
@@ -707,6 +744,42 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                           : 'تصدير السجل الكامل إلى Excel (.xls)'}
                 </span>
               </button>
+            )}
+
+            {!canSendWhatsAppReports && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="w-full min-h-[44px] px-4 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Printer className="w-4 h-4" />
+                  <span>طباعة / PDF</span>
+                </button>
+
+                <div className="pt-3 border-t border-slate-200 space-y-2">
+                  {hasAdminWhatsApp && adminContact ? (
+                    <>
+                      <a
+                        href={contactAdminUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="w-full min-h-[46px] px-4 bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold rounded-xl inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+                      >
+                        <MessageCircle className="w-4 h-4 shrink-0" />
+                        <span>مراسلة مدير الصندوق عبر واتساب</span>
+                      </a>
+                      <p className="text-[11px] text-slate-500 text-center">
+                        المدير: {adminContact.adminName}
+                      </p>
+                    </>
+                  ) : (
+                    <p className="text-xs text-slate-500 text-center py-2">
+                      رقم واتساب مدير الصندوق غير متوفر حالياً.
+                    </p>
+                  )}
+                </div>
+              </>
             )}
           </div>
         </div>

@@ -1140,6 +1140,48 @@ async function verifyUserCurrentPassword(
 }
 
 /**
+ * Authenticated endpoint (/api/account/admin-contact).
+ * Returns ONLY the primary active approved administrator's display name and WhatsApp phone
+ * so regular family members can message the admin via WhatsApp without weakening profiles RLS.
+ */
+export async function handleGetAdminContact(
+  authHeader: string | string[] | undefined
+): Promise<ApiResult> {
+  const auth = await authenticateRequest(authHeader, ['admin', 'supervisor', 'member', 'viewer']);
+  if ('failure' in auth) return auth.failure;
+
+  const { data, error } = await auth.adminClient
+    .from('profiles')
+    .select('full_name, phone')
+    .eq('role', 'admin')
+    .eq('account_status', 'approved')
+    .eq('is_active', true)
+    .neq('phone', '')
+    .order('created_at', { ascending: true })
+    .limit(1)
+    .maybeSingle();
+
+  if (error) {
+    return {
+      status: 500,
+      body: { error: 'تعذّر جلب بيانات التواصل مع مدير النظام.' },
+    };
+  }
+
+  const adminName = sanitizeText(data?.full_name, 80) || 'مدير الصندوق';
+  const rawPhone = typeof data?.phone === 'string' ? data.phone : '';
+  const normalizedPhone = normalizeBahrainPhoneServer(rawPhone) || normalizePhoneText(rawPhone);
+
+  return {
+    status: 200,
+    body: {
+      adminName,
+      adminPhone: normalizedPhone,
+    },
+  };
+}
+
+/**
  * Server-enforced password change endpoint (/api/account/change-password).
  * - Only clears must_change_password AFTER Supabase Auth password update succeeds on the server.
  * - Requires and verifies currentPassword for voluntary password changes.

@@ -13,6 +13,7 @@ import {
   KeyRound,
   Lock,
   LogOut,
+  MessageCircle,
   RefreshCw,
   Settings,
   ShieldAlert,
@@ -56,12 +57,14 @@ const SettingsModal = lazy(() =>
   import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
 );
 import {
+  AdminWhatsAppContact,
   changeOwnPassword,
   createAttachmentSignedUrl,
   createMember,
   deleteMemberAndPayments,
   deletePaymentAttachment,
   extractDisplayUsername,
+  fetchAdminWhatsAppContact,
   fetchAllFundData,
   fetchUserProfile,
   getMfaAssuranceLevel,
@@ -100,7 +103,9 @@ import {
   isMemberApplicableForMonth,
   resolveMemberMonthEntry,
   ResolvedMonthEntry,
+  sanitizePhoneForWhatsApp,
 } from './utils/format';
+import { buildContactAdminMessage, getWhatsAppUrl } from './utils/whatsapp';
 import {
   ACCOUNT_STATUS_DESCRIPTIONS,
   ACCOUNT_STATUS_LABELS,
@@ -165,6 +170,7 @@ export default function App() {
   const [payments, setPayments] = useState<MonthlyPayment[]>([]);
   const [attachments, setAttachments] = useState<PaymentAttachment[]>([]);
   const [activityLogs, setActivityLogs] = useState<ActivityLogEntry[]>([]);
+  const [adminContact, setAdminContact] = useState<AdminWhatsAppContact | null>(null);
   const [dataLoading, setDataLoading] = useState(true);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('ledger');
@@ -231,6 +237,7 @@ export default function App() {
         setPayments([]);
         setAttachments([]);
         setActivityLogs([]);
+        setAdminContact(null);
         setMfaRequired(false);
         setMfaFactorId(null);
         setMfaCode('');
@@ -332,15 +339,19 @@ export default function App() {
 
         const displayName = extractDisplayUsername(authUser, userProfile);
         const rolePerms = getRolePermissions(userProfile.role);
-        const data = await fetchAllFundData(displayName, {
-          isPersonalScopeOnly: rolePerms.isPersonalScopeOnly,
-          linkedMemberId: userProfile.linkedMemberId ?? null,
-        });
+        const [data, contact] = await Promise.all([
+          fetchAllFundData(displayName, {
+            isPersonalScopeOnly: rolePerms.isPersonalScopeOnly,
+            linkedMemberId: userProfile.linkedMemberId ?? null,
+          }),
+          userProfile.role !== 'admin' ? fetchAdminWhatsAppContact() : Promise.resolve(null),
+        ]);
         setFund(data.fund);
         setMembers(data.members);
         setPayments(data.payments);
         setAttachments(data.attachments);
         setActivityLogs(data.activityLogs);
+        setAdminContact(contact);
         setDbState('connected');
       } catch (err) {
         const msg =
@@ -1062,6 +1073,27 @@ export default function App() {
         </nav>
 
         <div className="p-3 border-t border-slate-200 space-y-1">
+          {profile &&
+            profile.role !== 'admin' &&
+            adminContact?.adminPhone &&
+            sanitizePhoneForWhatsApp(adminContact.adminPhone).length >= 7 && (
+              <a
+                href={getWhatsAppUrl(
+                  buildContactAdminMessage({
+                    fundName: activeFund.fundName,
+                    senderName: profile.fullName || displayUsername,
+                  }),
+                  adminContact.adminPhone
+                )}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full h-10 px-3.5 rounded-lg flex items-center gap-3 text-sm font-medium text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 transition-colors whitespace-nowrap"
+              >
+                <MessageCircle className="w-4 h-4 text-emerald-700 shrink-0" />
+                <span>مراسلة المدير (واتساب)</span>
+              </a>
+            )}
+
           <button
             type="button"
             onClick={() => setSettingsOpen(true)}
@@ -1163,13 +1195,31 @@ export default function App() {
 
         <main className="flex-1 max-w-6xl w-full mx-auto px-4 lg:px-8 py-5 lg:py-7 pb-24 lg:pb-10 space-y-5">
           {permissions.isPersonalScopeOnly && !dataLoading && (
-            <div className="bg-teal-50/80 border border-teal-200 rounded-xl px-4 py-3 text-xs text-teal-900 flex flex-wrap items-center justify-between gap-2 no-print">
+            <div className="bg-teal-50/80 border border-teal-200 rounded-xl px-4 py-3 text-xs text-teal-900 flex flex-wrap items-center justify-between gap-2.5 no-print">
               <span>
                 <strong>نطاق الوصول الشخصي (عضو عائلة):</strong> يمكنك الاطلاع على تقريرك وسجلك
                 الشخصي المربوط وتصدير سجلك فقط، ولا تشمل صلاحياتك الاطلاع على تقارير بقية المستخدمين.
                 {scopedMembers.length === 0 &&
                   ' إذا لم يظهر سجلك بعد، تواصل مع مدير النظام لربط حسابك بسجلك العائلي المعتمد.'}
               </span>
+              {adminContact?.adminPhone &&
+                sanitizePhoneForWhatsApp(adminContact.adminPhone).length >= 7 && (
+                  <a
+                    href={getWhatsAppUrl(
+                      buildContactAdminMessage({
+                        fundName: activeFund.fundName,
+                        senderName: profile?.fullName || displayUsername,
+                      }),
+                      adminContact.adminPhone
+                    )}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="h-8 px-3 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>مراسلة المدير عبر واتساب</span>
+                  </a>
+                )}
             </div>
           )}
 
@@ -1265,8 +1315,11 @@ export default function App() {
                 selectedMonth={selectedMonth}
                 canExportExcel={permissions.canExportExcel}
                 canViewGroupReports={permissions.canViewGroupReports}
+                canSendWhatsAppReports={permissions.canSendReminders}
                 isPersonalScopeOnly={permissions.isPersonalScopeOnly}
                 linkedMemberId={linkedMemberId}
+                adminContact={adminContact}
+                currentUserName={profile?.fullName || displayUsername}
                 onNotify={showToast}
               />
             )}
@@ -1369,6 +1422,9 @@ export default function App() {
             payments={scopedPayments}
             initialMonth={selectedMonth}
             canExportExcel={permissions.canExportExcel}
+            canSendWhatsAppReports={permissions.canSendReminders}
+            adminContact={adminContact}
+            currentUserName={profile?.fullName || displayUsername}
             onClose={() => setStatementMember(null)}
             onNotify={showToast}
           />

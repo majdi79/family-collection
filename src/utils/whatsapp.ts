@@ -185,3 +185,25 @@ export function buildIndividualReportMessage(params: {
   );
   return lines.join('\n');
 }
+
+export function buildContactAdminMessage(params: {
+  fundName: string;
+  senderName: string;
+  fromMonth?: string;
+  toMonth?: string;
+}): string {
+  const lines: string[] = [
+    `السلام عليكم مدير *${params.fundName}*،`,
+    `أنا *${params.senderName}*، أود التواصل معك بخصوص اشتراكي في الصندوق.`,
+  ];
+
+  if (params.fromMonth && params.toMonth) {
+    const periodLabel =
+      params.fromMonth === params.toMonth
+        ? `شهر ${formatMonthArabic(params.fromMonth)}`
+        : `الفترة من ${formatMonthArabic(params.fromMonth)} إلى ${formatMonthArabic(params.toMonth)}`;
+    lines.push(`الفترة المعنية: ${periodLabel}`);
+  }
+
+  return lines.join('\n');
+}

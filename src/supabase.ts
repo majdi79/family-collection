@@ -1390,6 +1390,26 @@ export async function adminDeleteUser(userId: string): Promise<void> {
   });
 }
 
+export interface AdminWhatsAppContact {
+  adminName: string;
+  adminPhone: string;
+}
+
+export async function fetchAdminWhatsAppContact(): Promise<AdminWhatsAppContact | null> {
+  try {
+    const res = await callAuthenticatedApi<{ adminName?: string; adminPhone?: string }>(
+      '/api/account/admin-contact',
+      { method: 'GET' }
+    );
+    const adminPhone = typeof res.adminPhone === 'string' ? res.adminPhone.trim() : '';
+    const adminName = typeof res.adminName === 'string' ? res.adminName.trim() : 'مدير الصندوق';
+    if (!adminPhone) return null;
+    return { adminName: adminName || 'مدير الصندوق', adminPhone };
+  } catch {
+    return null;
+  }
+}
+
 export async function adminListRecoveryRequests(): Promise<PasswordRecoveryRequest[]> {
   const res = await callAuthenticatedApi<{ requests: Record<string, unknown>[] }>(
     '/api/admin/recovery-requests',
