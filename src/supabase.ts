@@ -950,16 +950,17 @@ export async function updateMember(
   }
 ): Promise<FamilyMember> {
   const client = requireClient();
+  const normalizedAmount = Math.max(
+    0,
+    Math.min(FIELD_LIMITS.AMOUNT_MAX, Number(data.monthlyAmount) || 0)
+  );
   const { data: updated, error } = await client
     .from('family_members')
     .update({
       name: data.name.trim().slice(0, FIELD_LIMITS.MEMBER_NAME_MAX),
       phone: normalizePhoneInput(data.phone),
       relation: data.relation.trim().slice(0, FIELD_LIMITS.RELATION_MAX),
-      monthly_amount: Math.max(
-        0,
-        Math.min(FIELD_LIMITS.AMOUNT_MAX, Number(data.monthlyAmount) || 0)
-      ),
+      monthly_amount: normalizedAmount,
       start_month: data.startMonth,
       is_active: data.isActive,
       updated_by: userId,
@@ -971,6 +972,19 @@ export async function updateMember(
   if (error || !updated) {
     throw new Error(`تعذّر تحديث بيانات الفرد: ${error?.message || 'خطأ غير معروف'}`);
   }
+
+  // Keep existing unpaid monthly records (paid_amount = 0, e.g. from prior reminders) in sync with the new scheduled monthly amount
+  const nextUnpaidStatus = computePaymentStatus(0, normalizedAmount);
+  await client
+    .from('monthly_payments')
+    .update({
+      expected_amount: normalizedAmount,
+      status: nextUnpaidStatus,
+      updated_by: userId,
+    })
+    .eq('member_id', memberId)
+    .eq('paid_amount', 0);
+
   return mapMemberRow(updated as Record<string, unknown>);
 }
 
@@ -1358,6 +1372,9 @@ export async function adminUpdateUser(payload: {
   linkedMemberId?: string | null;
   newPassword?: string;
   generateTempPassword?: boolean;
+  monthlyAmount?: number;
+  createSubscriberIfUnlinked?: boolean;
+  subscriberStartMonth?: string;
 }): Promise<{ user: UserProfile; temporaryPassword?: string }> {
   const res = await callAuthenticatedApi<{
     user: Record<string, unknown>;

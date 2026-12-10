@@ -7,6 +7,7 @@ import {
   FileText,
   MessageCircle,
   Search,
+  UserCog,
   UserPlus,
 } from 'lucide-react';
 import { FamilyMember, MonthlyPayment, PaymentStatus, UserFund } from '../types';
@@ -35,6 +36,7 @@ interface LedgerViewProps {
   onOpenPaymentModal: (entry: ResolvedMonthEntry) => void;
   onOpenMemberStatement: (member: FamilyMember) => void;
   onOpenAddMember: () => void;
+  onOpenEditMember?: (member: FamilyMember) => void;
   onLogReminder: (entry: ResolvedMonthEntry) => Promise<void>;
   canManageMembers: boolean;
   canRecordPayments: boolean;
@@ -55,6 +57,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
   onOpenPaymentModal,
   onOpenMemberStatement,
   onOpenAddMember,
+  onOpenEditMember,
   onLogReminder,
   canManageMembers,
   canRecordPayments,
@@ -465,6 +468,18 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                                 <FileText className="w-3.5 h-3.5" />
                                 <span>كشف</span>
                               </button>
+
+                              {canManageMembers && onOpenEditMember && (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenEditMember(entry.member)}
+                                  title="تعديل بيانات الفرد والدور والمبلغ الشهري المقرر"
+                                  className="h-9 px-2.5 text-slate-500 hover:text-teal-700 hover:bg-slate-100 rounded-lg inline-flex items-center gap-1 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer"
+                                >
+                                  <UserCog className="w-3.5 h-3.5" />
+                                  <span className="hidden xl:inline">الفرد</span>
+                                </button>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -581,6 +596,18 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                         >
                           <FileText className="w-4 h-4" />
                         </button>
+
+                        {canManageMembers && onOpenEditMember && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenEditMember(entry.member)}
+                            aria-label="تعديل بيانات الفرد والدور والمبلغ الشهري"
+                            title="تعديل بيانات الفرد والدور والمبلغ الشهري"
+                            className="min-h-[44px] min-w-[44px] bg-white border border-slate-200 text-slate-600 hover:text-teal-700 rounded-xl inline-flex items-center justify-center cursor-pointer"
+                          >
+                            <UserCog className="w-4 h-4" />
+                          </button>
+                        )}
                       </div>
                     </div>
                   );

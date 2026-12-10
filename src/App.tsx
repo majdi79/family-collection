@@ -964,18 +964,20 @@ export default function App() {
     monthlyAmount: number;
     startMonth: string;
     isActive: boolean;
-  }) => {
+  }): Promise<FamilyMember> => {
     if (!permissions.canManageMembers) {
       throw new Error('صلاحيتك لا تسمح بإضافة أو تعديل أفراد العائلة.');
     }
+    let savedMember: FamilyMember;
     if (editingMember) {
-      await updateMember(user.id, editingMember.id, data);
+      savedMember = await updateMember(user.id, editingMember.id, data);
       showToast(`تم تحديث بيانات ${data.name}.`);
     } else {
-      await createMember(user.id, data);
+      savedMember = await createMember(user.id, data);
       showToast(`تمت إضافة ${data.name} إلى الصندوق.`);
     }
     await loadWorkspaceData(user, false);
+    return savedMember;
   };
 
   const handleDeleteMember = async (member: FamilyMember) => {
@@ -1329,6 +1331,10 @@ export default function App() {
                 setEditingMember(null);
                 setMemberModalOpen(true);
               }}
+              onOpenEditMember={(member) => {
+                setEditingMember(member);
+                setMemberModalOpen(true);
+              }}
               onLogReminder={handleLogReminder}
             />
           )}
@@ -1466,11 +1472,20 @@ export default function App() {
             isOpen={memberModalOpen}
             member={editingMember}
             currency={activeFund.currency}
+            canManageUsers={permissions.canManageUsers}
+            currentProfileId={profile?.id ?? null}
+            knownManagementRole={editingMember ? memberRoleMap[editingMember.id] ?? null : null}
             onClose={() => {
               setMemberModalOpen(false);
               setEditingMember(null);
             }}
             onSave={handleSaveMember}
+            onRoleOrAccountMutated={async (message) => {
+              if (message) {
+                showToast(message);
+              }
+              await loadWorkspaceData(user, false);
+            }}
             onDelete={permissions.canManageMembers ? handleDeleteMember : undefined}
           />
         )}

@@ -2190,6 +2190,79 @@ export async function handleUpdateUser(
     return { status: 500, body: { error: `تعذّر تحديث بيانات المستخدم: ${updateErr.message}` } };
   }
 
+  let finalProfile = updated;
+
+  // Optional atomic update/creation of scheduled monthly subscription amount (المبلغ الشهري المقرر)
+  const hasMonthlyAmount =
+    body.monthlyAmount !== undefined &&
+    body.monthlyAmount !== null &&
+    String(body.monthlyAmount).trim() !== '';
+
+  if (hasMonthlyAmount) {
+    const parsedMonthlyAmount = clampAmount(body.monthlyAmount);
+    const roleRelationLabel =
+      nextRole === 'admin'
+        ? 'مدير النظام'
+        : nextRole === 'supervisor'
+          ? 'مشرف الصندوق'
+          : '';
+
+    if (nextLinkedMemberId) {
+      const { error: memUpdErr } = await auth.adminClient
+        .from('family_members')
+        .update({
+          monthly_amount: parsedMonthlyAmount,
+          updated_by: auth.actor.id,
+        })
+        .eq('id', nextLinkedMemberId);
+
+      if (!memUpdErr) {
+        const unpaidStatus = parsedMonthlyAmount <= 0 ? 'paid' : 'unpaid';
+        await auth.adminClient
+          .from('monthly_payments')
+          .update({
+            expected_amount: parsedMonthlyAmount,
+            status: unpaidStatus,
+            updated_by: auth.actor.id,
+          })
+          .eq('member_id', nextLinkedMemberId)
+          .eq('paid_amount', 0);
+      }
+    } else if (body.createSubscriberIfUnlinked === true) {
+      const rawStart =
+        typeof body.subscriberStartMonth === 'string' ? body.subscriberStartMonth.trim() : '';
+      const startMonth = MONTH_KEY_RE.test(rawStart) ? rawStart : getCurrentMonthKeyServer();
+
+      const { data: createdMember } = await auth.adminClient
+        .from('family_members')
+        .insert({
+          name: nextFullName || nextUsername,
+          phone: nextPhone,
+          relation: roleRelationLabel,
+          monthly_amount: parsedMonthlyAmount,
+          start_month: startMonth,
+          is_active: true,
+          created_by: auth.actor.id,
+          updated_by: auth.actor.id,
+        })
+        .select('id')
+        .single();
+
+      if (createdMember?.id) {
+        nextLinkedMemberId = String(createdMember.id);
+        const { data: relinked } = await auth.adminClient
+          .from('profiles')
+          .update({ linked_member_id: nextLinkedMemberId })
+          .eq('id', userId)
+          .select(PROFILE_SELECT_FIELDS)
+          .single();
+        if (relinked) {
+          finalProfile = relinked;
+        }
+      }
+    }
+  }
+
   // Automatically revoke active sessions when account is deactivated/suspended/rejected OR password is reset
   if ((!nextActive && target.is_active) || Boolean(effectiveNewPassword)) {
     await auth.adminClient.rpc('admin_revoke_user_sessions', { p_target_user_id: userId });
@@ -2215,7 +2288,7 @@ export async function handleUpdateUser(
   return {
     status: 200,
     body: {
-      user: updated,
+      user: finalProfile,
       ...(generateTempPassword ? { temporaryPassword: effectiveNewPassword } : {}),
     },
   };

@@ -33,12 +33,14 @@ import {
   ActivityLogEntry,
   FamilyMember,
   FIELD_LIMITS,
+  FIXED_CURRENCY,
   PasswordRecoveryRequest,
   UserProfile,
   UserRole,
 } from '../types';
 import {
   checkStrongPassword,
+  formatAmount,
   isValidBahrainPhone,
   normalizeBahrainPhone,
 } from '../utils/format';
@@ -145,11 +147,13 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
   const [actingUserId, setActingUserId] = useState<string | null>(null);
   const [confirmDeleteUserId, setConfirmDeleteUserId] = useState<string | null>(null);
 
-  // Edit user details (name, phone, linked member)
+  // Edit user details (name, phone, role, linked member, scheduled monthly amount)
   const [editingUser, setEditingUser] = useState<UserProfile | null>(null);
   const [editFullName, setEditFullName] = useState('');
   const [editPhone, setEditPhone] = useState('');
+  const [editRole, setEditRole] = useState<UserRole>('member');
   const [editLinkedMemberId, setEditLinkedMemberId] = useState('');
+  const [editMonthlyAmount, setEditMonthlyAmount] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
 
   // Reset / Temporary password panel
@@ -192,9 +196,9 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
     void loadAdminSecurityData();
   }, [loadAdminSecurityData]);
 
-  const memberNameById = useMemo(() => {
-    const map = new Map<string, string>();
-    members.forEach((m) => map.set(m.id, m.name));
+  const memberById = useMemo(() => {
+    const map = new Map<string, FamilyMember>();
+    members.forEach((m) => map.set(m.id, m));
     return map;
   }, [members]);
 
@@ -441,7 +445,11 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
     setEditingUser(target);
     setEditFullName(target.fullName || '');
     setEditPhone(target.phone || '');
-    setEditLinkedMemberId(target.linkedMemberId || '');
+    setEditRole(target.role);
+    const currentLinkedId = target.linkedMemberId || '';
+    setEditLinkedMemberId(currentLinkedId);
+    const linkedMember = currentLinkedId ? memberById.get(currentLinkedId) : undefined;
+    setEditMonthlyAmount(linkedMember ? String(linkedMember.monthlyAmount) : '');
     setUsersError(null);
   };
 
@@ -460,19 +468,49 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
       return;
     }
 
+    const trimmedAmount = editMonthlyAmount.trim();
+    let parsedMonthlyAmount: number | undefined;
+    if (trimmedAmount !== '') {
+      const num = Number(trimmedAmount);
+      if (
+        !Number.isFinite(num) ||
+        num < FIELD_LIMITS.AMOUNT_MIN ||
+        num > FIELD_LIMITS.AMOUNT_MAX
+      ) {
+        setUsersError('يرجى إدخال مبلغ شهري مقرر صالح (صفر أو أكثر).');
+        return;
+      }
+      parsedMonthlyAmount = num;
+    }
+
+    const isEditingSelf = editingUser.id === currentProfile?.id;
+    const isEditingLastActiveAdmin =
+      editingUser.role === 'admin' &&
+      editingUser.accountStatus === 'approved' &&
+      editingUser.isActive &&
+      stats.activeAdmins <= 1;
+    const nextRole =
+      isEditingSelf || isEditingLastActiveAdmin ? editingUser.role : editRole;
+
     setSavingEdit(true);
     try {
       await adminUpdateUser({
         userId: editingUser.id,
-        role: editingUser.role,
+        role: nextRole,
         accountStatus: editingUser.accountStatus,
         fullName: trimmedName,
         phone: normalizedEditPhone,
         linkedMemberId: editLinkedMemberId || null,
         statusReason: editingUser.statusReason,
+        ...(parsedMonthlyAmount !== undefined
+          ? {
+              monthlyAmount: parsedMonthlyAmount,
+              createSubscriberIfUnlinked: !editLinkedMemberId,
+            }
+          : {}),
       });
       setEditingUser(null);
-      onNotify('تم تحديث بيانات المستخدم بنجاح.');
+      onNotify('تم تحديث بيانات الفرد والدور والمبلغ الشهري المقرر بنجاح.');
       await loadAdminSecurityData();
       await onDataMutated();
     } catch (err) {
@@ -1023,77 +1061,186 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
       )}
 
       {/* Inline Edit User Details Panel */}
-      {editingUser && (
-        <form
-          onSubmit={handleSaveEditUser}
-          className="bg-slate-50 border border-teal-200 rounded-xl p-4 space-y-3"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <div className="text-xs sm:text-sm font-bold text-slate-900">
-              تعديل بيانات المستخدم:{' '}
-              <span className="text-teal-800">{editingUser.fullName || editingUser.username}</span>
+      {editingUser && (() => {
+        const isEditingSelf = editingUser.id === currentProfile?.id;
+        const isEditingLastActiveAdmin =
+          editingUser.role === 'admin' &&
+          editingUser.accountStatus === 'approved' &&
+          editingUser.isActive &&
+          stats.activeAdmins <= 1;
+        const roleEditLocked = isEditingSelf || isEditingLastActiveAdmin;
+
+        return (
+          <form
+            onSubmit={handleSaveEditUser}
+            className="bg-slate-50 border border-teal-200 rounded-xl p-4 space-y-3.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs sm:text-sm font-bold text-slate-900">
+                تعديل بيانات الفرد / المستخدم:{' '}
+                <span className="text-teal-800">{editingUser.fullName || editingUser.username}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingUser(null)}
+                className="text-xs text-slate-500 hover:text-slate-800 cursor-pointer"
+              >
+                إلغاء
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => setEditingUser(null)}
-              className="text-xs text-slate-500 hover:text-slate-800 cursor-pointer"
-            >
-              إلغاء
-            </button>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-            <input
-              type="text"
-              required
-              minLength={FIELD_LIMITS.FULL_NAME_MIN}
-              maxLength={FIELD_LIMITS.FULL_NAME_MAX}
-              value={editFullName}
-              onChange={(e) => setEditFullName(e.target.value)}
-              placeholder="الاسم الكامل"
-              className="h-10 px-3 rounded-lg border border-slate-300 bg-white text-xs"
-            />
-            <input
-              type="tel"
-              required
-              value={editPhone}
-              onChange={(e) => setEditPhone(e.target.value)}
-              placeholder="الجوال البحريني (+973...)"
-              dir="ltr"
-              className="h-10 px-3 rounded-lg border border-slate-300 bg-white text-xs font-mono"
-            />
-            <select
-              value={editLinkedMemberId}
-              onChange={(e) => setEditLinkedMemberId(e.target.value)}
-              className="h-10 px-3 rounded-lg border border-slate-300 bg-white text-xs"
-            >
-              <option value="">
-                {editingUser.role === 'member'
-                  ? 'بدون ربط (لن يرى سجلات حتى يُربط)'
-                  : 'بدون ربط بسجل اشتراك شخصي (اختياري)'}
-              </option>
-              {members.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.name}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-            <span className={isEditPhoneValid ? 'text-teal-700' : 'text-amber-700'}>
-              {isEditPhoneValid
-                ? `سيتم تحديث رقم الدخول إلى: ${normalizedEditPhone}`
-                : 'يرجى إدخال 8 أرقام بحرينية صحيحة.'}
-            </span>
-            <button
-              type="submit"
-              disabled={savingEdit}
-              className="h-9 px-4 bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white text-xs font-semibold rounded-lg cursor-pointer"
-            >
-              {savingEdit ? 'جارٍ الحفظ...' : 'حفظ التعديلات'}
-            </button>
-          </div>
-        </form>
-      )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  الاسم الكامل
+                </label>
+                <input
+                  type="text"
+                  required
+                  minLength={FIELD_LIMITS.FULL_NAME_MIN}
+                  maxLength={FIELD_LIMITS.FULL_NAME_MAX}
+                  value={editFullName}
+                  onChange={(e) => setEditFullName(e.target.value)}
+                  placeholder="الاسم الكامل"
+                  className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-xs"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  الجوال البحريني (رقم الدخول)
+                </label>
+                <input
+                  type="tel"
+                  required
+                  value={editPhone}
+                  onChange={(e) => setEditPhone(e.target.value)}
+                  placeholder="+973..."
+                  dir="ltr"
+                  className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-xs font-mono"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  الدور في النظام
+                </label>
+                <select
+                  aria-label="تعديل الدور في النظام"
+                  value={editRole}
+                  disabled={roleEditLocked}
+                  onChange={(e) => setEditRole(e.target.value as UserRole)}
+                  className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800 disabled:opacity-60"
+                >
+                  {ALL_USER_ROLES.map((r) => (
+                    <option key={r} value={r}>
+                      {ROLE_LABELS[r]}
+                    </option>
+                  ))}
+                </select>
+                {roleEditLocked && (
+                  <p className="text-[10px] text-amber-700 mt-1">
+                    {isEditingSelf
+                      ? 'لا يمكن تخفيض دور حسابك الحالي حمايةً لصلاحية الإدارة.'
+                      : 'لا يمكن تغيير دور مدير النظام النشط الوحيد.'}
+                  </p>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  سجل الاشتراك المرتبط بالصندوق
+                </label>
+                <select
+                  aria-label="سجل الاشتراك المرتبط"
+                  value={editLinkedMemberId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setEditLinkedMemberId(nextId);
+                    if (nextId) {
+                      const chosen = memberById.get(nextId);
+                      if (chosen) {
+                        setEditMonthlyAmount(String(chosen.monthlyAmount));
+                      }
+                    }
+                  }}
+                  className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-xs"
+                >
+                  <option value="">
+                    {editMonthlyAmount.trim() !== ''
+                      ? 'إنشاء وربط سجل اشتراك جديد تلقائياً بهذا المبلغ'
+                      : editRole === 'member'
+                        ? 'بدون ربط (أو أدخل المبلغ لإنشاء سجل اشتراك تلقائياً)'
+                        : 'بدون ربط بسجل اشتراك شخصي (أو أدخل المبلغ لإدراجه كمشترك)'}
+                  </option>
+                  {members.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.name} ({formatAmount(m.monthlyAmount, FIXED_CURRENCY)})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="sm:col-span-2 lg:col-span-2">
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  المبلغ الشهري المقرر ({FIXED_CURRENCY})
+                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="number"
+                    min={FIELD_LIMITS.AMOUNT_MIN}
+                    max={FIELD_LIMITS.AMOUNT_MAX}
+                    step="0.5"
+                    value={editMonthlyAmount}
+                    onChange={(e) => setEditMonthlyAmount(e.target.value)}
+                    placeholder={
+                      editLinkedMemberId
+                        ? 'المبلغ الشهري المقرر'
+                        : 'أدخل المبلغ الشهري لإدراجه وتحديث اشتراكه (مثال: 10)'
+                    }
+                    dir="ltr"
+                    className="flex-1 min-w-[160px] h-10 px-3 rounded-lg border border-slate-300 bg-white text-xs font-mono font-semibold"
+                  />
+                  <div className="flex items-center gap-1">
+                    {[5, 10, 15, 20, 25, 30].map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setEditMonthlyAmount(String(preset))}
+                        className={`h-8 px-2.5 rounded-lg border text-[11px] font-mono font-semibold transition-colors cursor-pointer ${
+                          Number(editMonthlyAmount) === preset && editMonthlyAmount.trim() !== ''
+                            ? 'bg-teal-700 border-teal-700 text-white'
+                            : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <p className="text-[10px] text-slate-500 mt-1">
+                  يُحدّث المبلغ المقرر في سجل المشترك والأشهر غير المدفوعة دون المساس بالدفعات المسددة سابقاً.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] pt-1 border-t border-teal-200/60">
+              <span className={isEditPhoneValid ? 'text-teal-700' : 'text-amber-700'}>
+                {isEditPhoneValid
+                  ? `رقم الدخول المعتمد: ${normalizedEditPhone}`
+                  : 'يرجى إدخال 8 أرقام بحرينية صحيحة.'}
+              </span>
+              <button
+                type="submit"
+                disabled={savingEdit}
+                className="h-9 px-4 bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white text-xs font-semibold rounded-lg cursor-pointer"
+              >
+                {savingEdit ? 'جارٍ الحفظ...' : 'حفظ التعديلات'}
+              </button>
+            </div>
+          </form>
+        );
+      })()}
 
       {/* Inline Admin Password Reset Panel */}
       {resetTargetUser && (
@@ -1220,9 +1367,10 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
                   u.isActive &&
                   stats.activeAdmins <= 1;
                 const busy = actingUserId === u.id;
-                const linkedMemberName = u.linkedMemberId
-                  ? memberNameById.get(u.linkedMemberId)
+                const linkedMember = u.linkedMemberId
+                  ? memberById.get(u.linkedMemberId) ?? null
                   : null;
+                const linkedMemberName = linkedMember?.name ?? null;
 
                 return (
                   <tr key={u.id} className="hover:bg-slate-50/60">
@@ -1246,22 +1394,32 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
                       {u.role === 'member' ? (
                         <div className="text-[11px] text-slate-500 mt-0.5">
                           السجل المرتبط:{' '}
-                          {linkedMemberName ? (
-                            <span className="font-medium text-teal-800">{linkedMemberName}</span>
+                          {linkedMember && linkedMemberName ? (
+                            <span className="font-medium text-teal-800">
+                              {linkedMemberName} · المقرر الشهري:{' '}
+                              <span className="font-mono" dir="ltr">
+                                {formatAmount(linkedMember.monthlyAmount, FIXED_CURRENCY)}
+                              </span>
+                            </span>
                           ) : (
                             <span className="font-medium text-amber-700">
-                              غير مرتبط بعد — اختر السجل من زر التعديل
+                              غير مرتبط بعد — اختر السجل أو حدد المبلغ من زر التعديل
                             </span>
                           )}
                         </div>
-                      ) : linkedMemberName ? (
+                      ) : linkedMember && linkedMemberName ? (
                         <div className="text-[11px] text-slate-500 mt-0.5">
                           سجل الاشتراك الشخصي:{' '}
-                          <span className="font-medium text-teal-800">{linkedMemberName}</span>
+                          <span className="font-medium text-teal-800">
+                            {linkedMemberName} · المقرر الشهري:{' '}
+                            <span className="font-mono" dir="ltr">
+                              {formatAmount(linkedMember.monthlyAmount, FIXED_CURRENCY)}
+                            </span>
+                          </span>
                         </div>
                       ) : (u.role === 'admin' || u.role === 'supervisor') ? (
                         <div className="text-[11px] text-slate-400 mt-0.5">
-                          غير مربوط بسجل مشترك بعد (يمكن الربط من زر التعديل)
+                          غير مربوط بسجل مشترك بعد (يمكن تحديد المبلغ والربط من زر التعديل)
                         </div>
                       ) : null}
                     </td>
@@ -1329,7 +1487,7 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
                           type="button"
                           disabled={busy}
                           onClick={() => handleOpenEditUser(u)}
-                          title="تعديل الاسم ورقم الجوال"
+                          title="تعديل البيانات والدور والمبلغ الشهري المقرر"
                           className="h-8 px-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs rounded-lg inline-flex items-center gap-1 cursor-pointer"
                         >
                           <Edit3 className="w-3.5 h-3.5" />
