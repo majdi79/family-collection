@@ -1218,8 +1218,35 @@ export async function handleGetAdminContact(
     };
   }
 
+  const supervisorRows = (data ?? []).filter(
+    (row) => row && row.id !== auth.actor.id && row.role === 'supervisor'
+  );
+  const supervisorScopeById = new Map<string, ServerSupervisorScope>();
+  if (supervisorRows.length > 0) {
+    await Promise.all(
+      supervisorRows.map(async (row) => {
+        try {
+          const { data: userRes } = await auth.adminClient.auth.admin.getUserById(String(row.id));
+          const metaScope =
+            userRes?.user?.app_metadata &&
+            typeof userRes.user.app_metadata === 'object'
+              ? (userRes.user.app_metadata as Record<string, unknown>).supervisor_scope
+              : undefined;
+          supervisorScopeById.set(String(row.id), normalizeServerSupervisorScope(metaScope));
+        } catch {
+          supervisorScopeById.set(String(row.id), 'both');
+        }
+      })
+    );
+  }
+
   const seenPhones = new Set<string>();
-  const contacts: Array<{ role: 'admin' | 'supervisor'; name: string; phone: string }> = [];
+  const contacts: Array<{
+    role: 'admin' | 'supervisor';
+    name: string;
+    phone: string;
+    supervisorScope?: ServerSupervisorScope;
+  }> = [];
 
   for (const row of data ?? []) {
     if (!row || row.id === auth.actor.id) continue;
@@ -1232,13 +1259,29 @@ export async function handleGetAdminContact(
     seenPhones.add(digits);
     const defaultLabel = role === 'admin' ? 'مدير النظام' : 'مشرف الصندوق';
     const name = sanitizeText(row.full_name, 80) || defaultLabel;
-    contacts.push({ role, name, phone: normalizedPhone });
+    if (role === 'supervisor') {
+      const supervisorScope = supervisorScopeById.get(String(row.id)) ?? 'both';
+      contacts.push({ role, name, phone: normalizedPhone, supervisorScope });
+    } else {
+      contacts.push({ role, name, phone: normalizedPhone });
+    }
   }
 
-  // Sort admins first, then supervisors
+  // Sort admins first, then monthly supervisors, then both-funds supervisors, then ramadan supervisors
+  const scopeSortOrder: Record<ServerSupervisorScope, number> = {
+    monthly: 1,
+    both: 2,
+    ramadan: 3,
+  };
   contacts.sort((a, b) => {
-    if (a.role === b.role) return 0;
-    return a.role === 'admin' ? -1 : 1;
+    if (a.role !== b.role) return a.role === 'admin' ? -1 : 1;
+    if (a.role === 'supervisor' && b.role === 'supervisor') {
+      return (
+        scopeSortOrder[a.supervisorScope ?? 'both'] -
+        scopeSortOrder[b.supervisorScope ?? 'both']
+      );
+    }
+    return 0;
   });
 
   const primaryAdmin = contacts.find((c) => c.role === 'admin') || null;

@@ -340,6 +340,7 @@ export const MemberStatementModal: React.FC<MemberStatementModalProps> = ({
               adminContact={adminContact}
               fundName={fund.fundName}
               senderName={member.name || currentUserName || 'عضو الصندوق'}
+              fundContext="monthly"
               fromMonth={fromMonth}
               toMonth={toMonth}
               variant="inline"

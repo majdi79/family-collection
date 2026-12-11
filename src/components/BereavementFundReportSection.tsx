@@ -617,6 +617,7 @@ export const BereavementFundReportSection: React.FC<BereavementFundReportSection
             adminContact={adminContact}
             fundName={fund.fundName}
             senderName={senderName}
+            fundContext="monthly"
             fromMonth={fromMonth}
             toMonth={toMonth}
             variant="inline"

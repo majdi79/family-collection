@@ -296,6 +296,7 @@ export const DetailedReportSection: React.FC<DetailedReportSectionProps> = ({
               adminContact={adminContact}
               fundName={fund.fundName}
               senderName={senderName}
+              fundContext="monthly"
               fromMonth={fromMonth}
               toMonth={toMonth}
               variant="inline"

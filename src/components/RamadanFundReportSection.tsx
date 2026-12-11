@@ -737,10 +737,11 @@ export const RamadanFundReportSection: React.FC<RamadanFundReportSectionProps> =
             adminContact={adminContact}
             fundName={fund.fundName}
             senderName={senderName}
+            fundContext="ramadan"
             fromMonth={fromMonth}
             toMonth={toMonth}
             variant="stacked"
-            emptyMessage="أرقام التواصل عبر واتساب لمدير النظام أو مشرف الصندوق غير متوفرة حالياً."
+            emptyMessage="أرقام التواصل عبر واتساب لمدير النظام أو مشرف صندوق شهر رمضان غير متوفرة حالياً."
           />
         </div>
       )}

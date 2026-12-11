@@ -1229,6 +1229,13 @@ export default function App() {
     ? activeTab
     : 'ledger';
 
+  const activeContactFundContext: 'monthly' | 'ramadan' | 'all' =
+    effectiveTab === 'ramadan'
+      ? 'ramadan'
+      : effectiveTab === 'ledger'
+        ? 'monthly'
+        : 'all';
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col lg:flex-row" dir="rtl">
       {/* Desktop Right Sidebar (RTL) */}
@@ -1278,6 +1285,7 @@ export default function App() {
               adminContact={adminContact}
               fundName={activeFund.fundName}
               senderName={profile.fullName || displayUsername}
+              fundContext={activeContactFundContext}
               variant="sidebar"
             />
           )}
@@ -1399,6 +1407,7 @@ export default function App() {
                 adminContact={adminContact}
                 fundName={activeFund.fundName}
                 senderName={profile?.fullName || displayUsername}
+                fundContext={activeContactFundContext}
                 variant="inline"
               />
             </div>

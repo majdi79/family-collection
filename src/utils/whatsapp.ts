@@ -1,4 +1,4 @@
-import { FamilyMember } from '../types';
+import { FamilyMember, SupervisorScope } from '../types';
 import {
   BEREAVEMENT_FUND_NAME,
   BEREAVEMENT_MONTHLY_DEDUCTION,
@@ -247,17 +247,46 @@ export function buildContactAdminMessage(params: {
   senderName: string;
   recipientRole?: 'admin' | 'supervisor';
   recipientName?: string;
+  supervisorScope?: SupervisorScope;
+  fundContext?: 'monthly' | 'ramadan' | 'all';
   fromMonth?: string;
   toMonth?: string;
 }): string {
-  const roleGreeting =
-    params.recipientRole === 'supervisor'
-      ? `مشرف *${params.fundName}*`
-      : `مدير *${params.fundName}*`;
+  const effectiveFundTopic: 'monthly' | 'ramadan' | 'general' =
+    params.fundContext === 'ramadan' || params.supervisorScope === 'ramadan'
+      ? 'ramadan'
+      : params.fundContext === 'monthly' || params.supervisorScope === 'monthly'
+        ? 'monthly'
+        : 'general';
+
+  let roleGreeting: string;
+  let subjectLine: string;
+
+  if (params.recipientRole === 'supervisor') {
+    if (effectiveFundTopic === 'ramadan') {
+      roleGreeting = `مشرف *${RAMADAN_FUND_NAME}*`;
+      subjectLine = `أنا *${params.senderName}*، أود التواصل معك بخصوص اشتراكي في *${RAMADAN_FUND_NAME}*.`;
+    } else if (effectiveFundTopic === 'monthly') {
+      roleGreeting = `مشرف *صندوق الجمع الشهري* (${params.fundName})`;
+      subjectLine = `أنا *${params.senderName}*، أود التواصل معك بخصوص اشتراكي في *صندوق الجمع الشهري*.`;
+    } else {
+      roleGreeting = `مشرف *${params.fundName}*`;
+      subjectLine = `أنا *${params.senderName}*، أود التواصل معك بخصوص اشتراكي في الصندوق.`;
+    }
+  } else {
+    roleGreeting = `مدير *${params.fundName}*`;
+    subjectLine =
+      effectiveFundTopic === 'ramadan'
+        ? `أنا *${params.senderName}*، أود التواصل معك بخصوص اشتراكي في *${RAMADAN_FUND_NAME}*.`
+        : effectiveFundTopic === 'monthly'
+          ? `أنا *${params.senderName}*، أود التواصل معك بخصوص اشتراكي في *صندوق الجمع الشهري*.`
+          : `أنا *${params.senderName}*، أود التواصل معك بخصوص اشتراكي في الصندوق.`;
+  }
+
   const namedGreeting = params.recipientName ? `${roleGreeting} (${params.recipientName})` : roleGreeting;
   const lines: string[] = [
     `السلام عليكم ${namedGreeting}،`,
-    `أنا *${params.senderName}*، أود التواصل معك بخصوص اشتراكي في الصندوق.`,
+    subjectLine,
   ];
 
   if (params.fromMonth && params.toMonth) {

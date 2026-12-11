@@ -1959,10 +1959,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     adminContact={adminContact}
                     fundName={fund.fundName}
                     senderName={senderDisplayName}
+                    fundContext="monthly"
                     fromMonth={effectiveFrom}
                     toMonth={effectiveTo}
                     variant="stacked"
-                    emptyMessage="أرقام التواصل عبر واتساب لمدير النظام أو مشرف الصندوق غير متوفرة حالياً."
+                    emptyMessage="أرقام التواصل عبر واتساب لمدير النظام أو مشرف الصندوق الشهري غير متوفرة حالياً."
                   />
                 </div>
               </>

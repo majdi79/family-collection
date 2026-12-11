@@ -1435,6 +1435,7 @@ export interface ManagementWhatsAppContact {
   role: 'admin' | 'supervisor';
   name: string;
   phone: string;
+  supervisorScope?: SupervisorScope;
 }
 
 export interface AdminWhatsAppContact {
@@ -1454,7 +1455,12 @@ export async function fetchAdminWhatsAppContact(): Promise<AdminWhatsAppContact 
       adminPhone?: string;
       supervisorName?: string;
       supervisorPhone?: string;
-      contacts?: Array<{ role?: string; name?: string; phone?: string }>;
+      contacts?: Array<{
+        role?: string;
+        name?: string;
+        phone?: string;
+        supervisorScope?: string;
+      }>;
     }>('/api/account/admin-contact', { method: 'GET' });
 
     const contacts: ManagementWhatsAppContact[] = [];
@@ -1466,7 +1472,16 @@ export async function fetchAdminWhatsAppContact(): Promise<AdminWhatsAppContact 
         if (!role || !phone) return;
         const defaultName = role === 'admin' ? 'مدير النظام' : 'مشرف الصندوق';
         const name = typeof item?.name === 'string' && item.name.trim() ? item.name.trim() : defaultName;
-        contacts.push({ role, name, phone });
+        if (role === 'supervisor') {
+          contacts.push({
+            role,
+            name,
+            phone,
+            supervisorScope: normalizeSupervisorScope(item?.supervisorScope),
+          });
+        } else {
+          contacts.push({ role, name, phone });
+        }
       });
     }
 
@@ -1486,7 +1501,12 @@ export async function fetchAdminWhatsAppContact(): Promise<AdminWhatsAppContact 
         ? res.supervisorName.trim()
         : 'مشرف الصندوق';
     if (fallbackSupPhone && !contacts.some((c) => c.role === 'supervisor')) {
-      contacts.push({ role: 'supervisor', name: fallbackSupName, phone: fallbackSupPhone });
+      contacts.push({
+        role: 'supervisor',
+        name: fallbackSupName,
+        phone: fallbackSupPhone,
+        supervisorScope: 'both',
+      });
     }
 
     if (contacts.length === 0) return null;
