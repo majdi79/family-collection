@@ -28,22 +28,37 @@
   padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
 }
 
+.print-only {
+  display: none;
+}
+
 @media print {
+  @page {
+    size: A4 portrait;
+    margin: 12mm;
+  }
   .no-print {
     display: none !important;
+  }
+  .print-only {
+    display: block !important;
   }
   body {
     background: #ffffff !important;
     color: #0f172a !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
   .print-container {
     box-shadow: none !important;
-    border: none !important;
+    border: 1px solid #cbd5e1 !important;
     padding: 0 !important;
     margin: 0 !important;
     max-width: 100% !important;
+    width: 100% !important;
   }
-  .print-avoid-break {
+  .print-avoid-break,
+  tr {
     break-inside: avoid;
     page-break-inside: avoid;
   }

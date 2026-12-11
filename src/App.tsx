@@ -1301,7 +1301,7 @@ export default function App() {
       </aside>
 
       {/* Main Content Shell */}
-      <div className="flex-1 flex flex-col min-w-0 lg:pr-64">
+      <div className="flex-1 flex flex-col min-w-0 lg:pr-64 print:pr-0">
         <header className="sticky top-0 z-20 bg-white/95 backdrop-blur-md border-b border-slate-200 h-[52px] lg:h-16 no-print">
           <div className="max-w-6xl mx-auto h-full px-4 lg:px-8 flex items-center justify-between gap-4">
             <div className="min-w-0 flex items-center gap-2">
@@ -1567,7 +1567,7 @@ export default function App() {
           </Suspense>
         </main>
 
-        <footer className="border-t border-slate-200 bg-white/80 mt-auto pb-20 lg:pb-0">
+        <footer className="border-t border-slate-200 bg-white/80 mt-auto pb-20 lg:pb-0 print:pb-0 print:mt-6">
           <div className="max-w-6xl mx-auto px-4 lg:px-8 py-3.5 text-xs text-slate-500 flex flex-wrap items-center justify-between gap-2">
             <span>{activeFund.fundName}</span>
             <span className="font-medium text-slate-600">

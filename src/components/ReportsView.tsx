@@ -1448,8 +1448,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           fromMonth={effectiveFrom}
           toMonth={effectiveTo}
           rangeMonths={rangeMonths}
+          entries={ramadanEntries}
           monthSummaries={ramadanMonthSummaries}
           memberSummaries={ramadanMemberSummaries}
+          statusFilterLabel={
+            ramadanStatusFilter === 'all'
+              ? 'جميع الحالات'
+              : getStatusLabelArabic(ramadanStatusFilter)
+          }
           includePaidList={includePaidList}
           includeUnpaidList={includeUnpaidList}
           onChangeIncludePaidList={setIncludePaidList}

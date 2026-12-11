@@ -8,6 +8,7 @@ import {
   FileSpreadsheet,
   MessageCircle,
   Moon,
+  Printer,
   Search,
   SlidersHorizontal,
   Users,
@@ -423,10 +424,46 @@ export const RamadanFundView: React.FC<RamadanFundViewProps> = ({
     );
   }
 
+  const printedAtLabel = formatShortDateArabic(getTodayIsoDate());
+
   return (
     <div className="space-y-6">
+      {/* Official Print-Only Report Header */}
+      <div className="print-only border-b-2 border-slate-300 pb-4 mb-4">
+        <div className="flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <img
+              src="/logo.png"
+              alt="شعار صندوق العائلة"
+              className="w-12 h-12 rounded-lg object-contain shrink-0"
+            />
+            <div>
+              <p className="text-xs font-semibold text-slate-600">{fund.fundName}</p>
+              <h2 className="text-xl font-bold font-display text-slate-900 mt-0.5">
+                تقرير {RAMADAN_FUND_NAME}
+              </h2>
+              <p className="text-xs text-slate-600 mt-0.5">
+                الشهر: <strong className="text-slate-900">{formatMonthArabic(selectedMonth)}</strong>
+                {statusFilter !== 'all' ? ` · الحالة: ${getStatusLabelArabic(statusFilter)}` : ''}
+              </p>
+            </div>
+          </div>
+          <div className="text-left text-xs text-slate-600 space-y-0.5 shrink-0">
+            <div>
+              تاريخ الطباعة: <strong className="text-slate-900">{printedAtLabel}</strong>
+            </div>
+            <div>
+              عدد المشتركين: <strong className="font-mono text-slate-900">{stats.totalCount}</strong>
+            </div>
+            <div>
+              نسبة التحصيل: <strong className="font-mono text-emerald-700">{stats.rate}%</strong>
+            </div>
+          </div>
+        </div>
+      </div>
+
       {/* Ramadan Monthly Fund Banner & Month Navigator */}
-      <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4">
+      <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4 no-print">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="flex items-start gap-3">
             <div className="w-11 h-11 rounded-xl bg-amber-50 border border-amber-200 text-amber-700 flex items-center justify-center shrink-0">
@@ -491,6 +528,14 @@ export const RamadanFundView: React.FC<RamadanFundViewProps> = ({
                 <span>تقرير شهر رمضان</span>
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="h-10 px-3.5 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Printer className="w-4 h-4 text-slate-700" />
+              <span>طباعة التقرير</span>
+            </button>
             {canExportExcel && monthEntries.length > 0 && (
               <button
                 type="button"
@@ -637,7 +682,7 @@ export const RamadanFundView: React.FC<RamadanFundViewProps> = ({
 
       {/* Filters & Group Reminder Strip */}
       {!isPersonalScopeOnly && (
-        <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 no-print">
           <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 flex-1">
             <div className="relative flex-1 max-w-md">
               <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -722,9 +767,9 @@ export const RamadanFundView: React.FC<RamadanFundViewProps> = ({
           )}
         </div>
       ) : (
-        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-          {/* Desktop Table */}
-          <div className="hidden md:block overflow-x-auto">
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden print-container">
+          {/* Desktop & Print Table */}
+          <div className="hidden md:block print:block overflow-x-auto">
             <table className="w-full text-sm">
               <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500">
                 <tr>
@@ -733,7 +778,7 @@ export const RamadanFundView: React.FC<RamadanFundViewProps> = ({
                   <th className="text-left font-medium px-4 py-3.5">المدفوع</th>
                   <th className="text-left font-medium px-4 py-3.5">المتبقي</th>
                   <th className="text-right font-medium px-4 py-3.5">الحالة</th>
-                  <th className="text-left font-medium px-5 py-3.5">الإجراءات</th>
+                  <th className="text-left font-medium px-5 py-3.5 no-print">الإجراءات</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -807,7 +852,7 @@ export const RamadanFundView: React.FC<RamadanFundViewProps> = ({
                         </span>
                       </td>
 
-                      <td className="px-5 py-3.5">
+                      <td className="px-5 py-3.5 no-print">
                         <div className="flex items-center justify-end gap-1.5">
                           {canRecordPayments && entry.status !== 'paid' && (
                             <button
@@ -857,11 +902,47 @@ export const RamadanFundView: React.FC<RamadanFundViewProps> = ({
                   );
                 })}
               </tbody>
+              <tfoot className="bg-slate-50 border-t-2 border-slate-200 text-xs font-bold text-slate-900">
+                <tr>
+                  <td className="px-5 py-3">
+                    الإجمالي ({filteredEntries.length}{' '}
+                    {filteredEntries.length === 1 ? 'مشترك' : 'مشتركين'})
+                  </td>
+                  <td className="px-4 py-3 text-left font-mono tabular-nums" dir="ltr">
+                    {formatAmount(
+                      filteredEntries.reduce((s, e) => s + e.expectedAmount, 0),
+                      fund.currency
+                    )}
+                  </td>
+                  <td
+                    className="px-4 py-3 text-left font-mono tabular-nums text-emerald-700"
+                    dir="ltr"
+                  >
+                    {formatAmount(
+                      filteredEntries.reduce((s, e) => s + e.paidAmount, 0),
+                      fund.currency
+                    )}
+                  </td>
+                  <td
+                    className="px-4 py-3 text-left font-mono tabular-nums text-red-700"
+                    dir="ltr"
+                  >
+                    {formatAmount(
+                      filteredEntries.reduce((s, e) => s + e.remainingAmount, 0),
+                      fund.currency
+                    )}
+                  </td>
+                  <td className="px-4 py-3 text-right font-mono text-emerald-700">
+                    {stats.rate}% تحصيل
+                  </td>
+                  <td className="px-5 py-3 no-print" />
+                </tr>
+              </tfoot>
             </table>
           </div>
 
-          {/* Mobile Card List */}
-          <div className="md:hidden divide-y divide-slate-100">
+          {/* Mobile Card List (hidden on print so clean full table prints) */}
+          <div className="md:hidden divide-y divide-slate-100 no-print">
             {filteredEntries.map((entry) => {
               const isBusy = busyMemberId === entry.member.id;
               const personalMsg = buildRamadanPersonalReminderMessage({
@@ -1053,7 +1134,7 @@ export const RamadanFundView: React.FC<RamadanFundViewProps> = ({
       {/* Modal 1: Select Subscribers & Edit Custom Monthly Amount per Subscriber */}
       {subscribersModalOpen && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-end sm:items-center justify-center p-0 sm:p-4"
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-end sm:items-center justify-center p-0 sm:p-4 no-print"
           role="dialog"
           aria-modal="true"
           aria-labelledby="ramadan-subscribers-modal-title"
@@ -1283,7 +1364,7 @@ export const RamadanFundView: React.FC<RamadanFundViewProps> = ({
       {/* Modal 2: Per-Month Payment & Amount Editor */}
       {editingEntry && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-end sm:items-center justify-center p-0 sm:p-4"
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-end sm:items-center justify-center p-0 sm:p-4 no-print"
           role="dialog"
           aria-modal="true"
           aria-labelledby="ramadan-payment-modal-title"
