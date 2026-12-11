@@ -14,6 +14,7 @@ import {
   Lock,
   LogOut,
   MessageCircle,
+  Moon,
   RefreshCw,
   Settings,
   ShieldAlert,
@@ -42,6 +43,9 @@ const ReportsView = lazy(() =>
 const OperationsView = lazy(() =>
   import('./components/OperationsView').then((m) => ({ default: m.OperationsView }))
 );
+const RamadanFundView = lazy(() =>
+  import('./components/RamadanFundView').then((m) => ({ default: m.RamadanFundView }))
+);
 const MemberModal = lazy(() =>
   import('./components/MemberModal').then((m) => ({ default: m.MemberModal }))
 );
@@ -68,6 +72,7 @@ import {
   fetchAdminWhatsAppContact,
   fetchAllFundData,
   fetchManagementSubscribers,
+  fetchRamadanPayments,
   fetchUserProfile,
   getMfaAssuranceLevel,
   isSupabaseConfigured,
@@ -76,6 +81,7 @@ import {
   mapAuthErrorToArabic,
   recordReminderSent,
   saveMonthlyPayment,
+  saveRamadanPayment,
   saveRememberedUsername,
   signOutUser,
   subscribeFundRealtime,
@@ -96,16 +102,19 @@ import {
   FIXED_CURRENCY_LABEL,
   MonthlyPayment,
   PaymentAttachment,
+  RamadanPayment,
   UserFund,
   UserProfile,
 } from './types';
 import {
   checkStrongPassword,
   getCurrentMonthKey,
+  getCurrentRamadanYear,
   getTodayIsoDate,
   isMemberApplicableForMonth,
   resolveMemberMonthEntry,
   ResolvedMonthEntry,
+  ResolvedRamadanEntry,
   sanitizePhoneForWhatsApp,
 } from './utils/format';
 import { getWhatsAppUrl } from './utils/whatsapp';
@@ -119,6 +128,7 @@ import {
 
 const TAB_META: Record<ActiveTab, { label: string; shortLabel: string; title: string }> = {
   ledger: { label: 'التحصيل الشهري', shortLabel: 'التحصيل', title: 'التحصيل الشهري' },
+  ramadan: { label: 'صندوق شهر رمضان', shortLabel: 'رمضان', title: 'صندوق الجمع لشهر رمضان' },
   members: { label: 'أفراد العائلة', shortLabel: 'الأفراد', title: 'أفراد العائلة' },
   reminders: { label: 'التذكيرات', shortLabel: 'التذكيرات', title: 'تذكير غير المسددين' },
   reports: { label: 'التقارير', shortLabel: 'التقارير', title: 'التقارير والمشاركة' },
@@ -172,6 +182,7 @@ export default function App() {
   const [fund, setFund] = useState<UserFund | null>(null);
   const [members, setMembers] = useState<FamilyMember[]>([]);
   const [payments, setPayments] = useState<MonthlyPayment[]>([]);
+  const [ramadanPayments, setRamadanPayments] = useState<RamadanPayment[]>([]);
   const [attachments, setAttachments] = useState<PaymentAttachment[]>([]);
   const [activityLogs, setActivityLogs] = useState<ActivityLogEntry[]>([]);
   const [adminContact, setAdminContact] = useState<AdminWhatsAppContact | null>(null);
@@ -180,9 +191,10 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('ledger');
   const [selectedMonth, setSelectedMonth] = useState<string>(getCurrentMonthKey());
-  const [requestedReportMode, setRequestedReportMode] = useState<'bereavement' | undefined>(
-    undefined
-  );
+  const [selectedRamadanYear, setSelectedRamadanYear] = useState<number>(getCurrentRamadanYear());
+  const [requestedReportMode, setRequestedReportMode] = useState<
+    'bereavement' | 'ramadan' | undefined
+  >(undefined);
   const [requestedReportModeNonce, setRequestedReportModeNonce] = useState(0);
 
   // Modals state
@@ -244,6 +256,7 @@ export default function App() {
         setFund(null);
         setMembers([]);
         setPayments([]);
+        setRamadanPayments([]);
         setAttachments([]);
         setActivityLogs([]);
         setAdminContact(null);
@@ -328,6 +341,7 @@ export default function App() {
           setFund(null);
           setMembers([]);
           setPayments([]);
+          setRamadanPayments([]);
           setAttachments([]);
           setActivityLogs([]);
           setDbState('connected');
@@ -340,6 +354,7 @@ export default function App() {
           setFund(null);
           setMembers([]);
           setPayments([]);
+          setRamadanPayments([]);
           setAttachments([]);
           setActivityLogs([]);
           setDbState('connected');
@@ -349,11 +364,12 @@ export default function App() {
 
         const displayName = extractDisplayUsername(authUser, userProfile);
         const rolePerms = getRolePermissions(userProfile.role);
-        const [data, contact, mgmtSubs] = await Promise.all([
+        const [data, ramadanList, contact, mgmtSubs] = await Promise.all([
           fetchAllFundData(displayName, {
             isPersonalScopeOnly: rolePerms.isPersonalScopeOnly,
             linkedMemberId: userProfile.linkedMemberId ?? null,
           }),
+          fetchRamadanPayments().catch(() => [] as RamadanPayment[]),
           fetchAdminWhatsAppContact(),
           rolePerms.isPersonalScopeOnly
             ? Promise.resolve<ManagementSubscriber[]>([])
@@ -362,6 +378,7 @@ export default function App() {
         setFund(data.fund);
         setMembers(data.members);
         setPayments(data.payments);
+        setRamadanPayments(ramadanList);
         setAttachments(data.attachments);
         setActivityLogs(data.activityLogs);
         setAdminContact(contact);
@@ -501,6 +518,12 @@ export default function App() {
     if (!linkedMemberId) return [];
     return payments.filter((p) => p.memberId === linkedMemberId);
   }, [permissions.isPersonalScopeOnly, linkedMemberId, payments]);
+
+  const scopedRamadanPayments = useMemo(() => {
+    if (!permissions.isPersonalScopeOnly) return ramadanPayments;
+    if (!linkedMemberId) return [];
+    return ramadanPayments.filter((p) => p.memberId === linkedMemberId);
+  }, [permissions.isPersonalScopeOnly, linkedMemberId, ramadanPayments]);
 
   const scopedAttachments = useMemo(() => {
     if (!permissions.isPersonalScopeOnly) return attachments;
@@ -1033,6 +1056,39 @@ export default function App() {
     await loadWorkspaceData(user, false);
   };
 
+  const handleQuickMarkRamadanPaid = async (entry: ResolvedRamadanEntry) => {
+    if (!permissions.canRecordPayments) {
+      showToast('صلاحيتك للعرض فقط ولا تسمح بتسجيل الدفعات.');
+      return;
+    }
+    await saveRamadanPayment({
+      memberId: entry.member.id,
+      ramadanYear: entry.ramadanYear,
+      expectedAmount: entry.expectedAmount,
+      paidAmount: entry.expectedAmount,
+      paidDate: getTodayIsoDate(),
+      note: entry.note,
+    });
+    showToast(`تم تسجيل مساهمة ${entry.member.name} لصندوق شهر رمضان بالكامل.`);
+    await loadWorkspaceData(user, false);
+  };
+
+  const handleSaveRamadanPayment = async (data: {
+    memberId: string;
+    ramadanYear: number;
+    expectedAmount: number;
+    paidAmount: number;
+    paidDate: string;
+    note: string;
+  }) => {
+    if (!permissions.canRecordPayments) {
+      throw new Error('صلاحيتك للعرض فقط ولا تسمح بتسجيل الدفعات.');
+    }
+    await saveRamadanPayment(data);
+    showToast('تم حفظ دفعة صندوق شهر رمضان بنجاح.');
+    await loadWorkspaceData(user, false);
+  };
+
   const handleLogReminder = async (entry: ResolvedMonthEntry) => {
     if (!permissions.canSendReminders) return;
     try {
@@ -1093,6 +1149,7 @@ export default function App() {
 
   const allNavItems: { id: ActiveTab; icon: React.ComponentType<{ className?: string }> }[] = [
     { id: 'ledger', icon: CalendarCheck2 },
+    { id: 'ramadan', icon: Moon },
     { id: 'members', icon: Users },
     { id: 'reminders', icon: Bell },
     { id: 'reports', icon: FileBarChart2 },
@@ -1107,6 +1164,9 @@ export default function App() {
     if (!permissions.isPersonalScopeOnly) return TAB_META[tabId];
     if (tabId === 'ledger') {
       return { label: 'اشتراكي الشهري', shortLabel: 'اشتراكي', title: 'اشتراكي الشهري' };
+    }
+    if (tabId === 'ramadan') {
+      return { label: 'صندوق شهر رمضان', shortLabel: 'رمضان', title: 'مساهمتي في صندوق شهر رمضان' };
     }
     if (tabId === 'members') {
       return { label: 'بيانات سجلي', shortLabel: 'سجلي', title: 'بيانات سجلي العائلي' };
@@ -1359,6 +1419,34 @@ export default function App() {
               </div>
             }
           >
+            {effectiveTab === 'ramadan' && (
+              <RamadanFundView
+                fund={activeFund}
+                members={scopedMembers}
+                ramadanPayments={scopedRamadanPayments}
+                selectedYear={selectedRamadanYear}
+                loading={dataLoading}
+                canRecordPayments={permissions.canRecordPayments}
+                canSendReminders={permissions.canSendReminders}
+                canExportExcel={permissions.canExportExcel}
+                isPersonalScopeOnly={permissions.isPersonalScopeOnly}
+                memberRoleMap={memberRoleMap}
+                onChangeYear={setSelectedRamadanYear}
+                onQuickMarkPaid={handleQuickMarkRamadanPaid}
+                onSaveRamadanPayment={handleSaveRamadanPayment}
+                onOpenRamadanReport={
+                  permissions.canViewGroupReports
+                    ? () => {
+                        setRequestedReportMode('ramadan');
+                        setRequestedReportModeNonce((n) => n + 1);
+                        setActiveTab('reports');
+                      }
+                    : undefined
+                }
+                onNotify={showToast}
+              />
+            )}
+
             {effectiveTab === 'members' && (
               <MembersView
                 fund={activeFund}
@@ -1404,8 +1492,10 @@ export default function App() {
                 fund={activeFund}
                 members={scopedMembers}
                 payments={scopedPayments}
+                ramadanPayments={scopedRamadanPayments}
                 activityLogs={scopedActivityLogs}
                 selectedMonth={selectedMonth}
+                selectedRamadanYear={selectedRamadanYear}
                 canExportExcel={permissions.canExportExcel}
                 canViewGroupReports={permissions.canViewGroupReports}
                 canSendWhatsAppReports={permissions.canSendReminders}
@@ -1460,7 +1550,15 @@ export default function App() {
         aria-label="التنقل السفلي"
         className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 pb-safe no-print"
       >
-        <div className={`grid h-16 ${navItems.length === 4 ? 'grid-cols-4' : 'grid-cols-5'}`}>
+        <div
+          className={`grid h-16 ${
+            navItems.length === 4
+              ? 'grid-cols-4'
+              : navItems.length === 5
+                ? 'grid-cols-5'
+                : 'grid-cols-6'
+          }`}
+        >
           {navItems.map(({ id, icon: Icon }) => {
             const isActive = effectiveTab === id;
             return (

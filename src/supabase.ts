@@ -11,6 +11,7 @@ import {
   PasswordRecoveryRequest,
   PaymentAttachment,
   PaymentStatus,
+  RamadanPayment,
   UserFund,
   UserProfile,
   UserRole,
@@ -1196,6 +1197,7 @@ export function subscribeFundRealtime(onChanged: () => void): () => void {
     .on('postgres_changes', { event: '*', schema: 'public', table: 'fund_settings' }, onChanged)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'family_members' }, onChanged)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'monthly_payments' }, onChanged)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'ramadan_payments' }, onChanged)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'payment_attachments' }, onChanged)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'activity_logs' }, onChanged)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, onChanged)
@@ -1686,4 +1688,40 @@ export function scanLegacyLocalStorageData(): {
   }
 
   return { members, payments, matchedKeys };
+}
+
+// ============================================================================
+// Ramadan Month Collection Fund ("صندوق الجمع لشهر رمضان" — 10 BHD)
+// ============================================================================
+
+export async function fetchRamadanPayments(): Promise<RamadanPayment[]> {
+  try {
+    const res = await callAuthenticatedApi<{ payments?: RamadanPayment[] }>(
+      '/api/account/ramadan-payments',
+      { method: 'GET' }
+    );
+    return Array.isArray(res.payments) ? res.payments : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function saveRamadanPayment(params: {
+  memberId: string;
+  ramadanYear: number;
+  expectedAmount: number;
+  paidAmount: number;
+  paidDate: string;
+  note: string;
+  lastRemindedAt?: string | null;
+  reminderOnly?: boolean;
+}): Promise<RamadanPayment> {
+  const res = await callAuthenticatedApi<{ payment: RamadanPayment }>(
+    '/api/account/ramadan-payments',
+    {
+      method: 'POST',
+      body: params,
+    }
+  );
+  return res.payment;
 }

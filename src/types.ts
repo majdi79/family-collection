@@ -1,6 +1,6 @@
 export type PaymentStatus = 'paid' | 'partial' | 'unpaid';
 
-export type ActiveTab = 'ledger' | 'members' | 'reminders' | 'reports' | 'operations';
+export type ActiveTab = 'ledger' | 'ramadan' | 'members' | 'reminders' | 'reports' | 'operations';
 
 export type UserRole = 'admin' | 'supervisor' | 'member' | 'viewer';
 
@@ -86,6 +86,22 @@ export interface MonthlyPayment {
   ownerId: string;
   memberId: string;
   monthKey: string; // YYYY-MM
+  expectedAmount: number;
+  paidAmount: number;
+  status: PaymentStatus;
+  paidDate: string; // YYYY-MM-DD or ''
+  note: string;
+  lastRemindedAt?: string | null;
+  recordedBy?: string | null;
+  updatedBy?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface RamadanPayment {
+  id: string;
+  memberId: string;
+  ramadanYear: number;
   expectedAmount: number;
   paidAmount: number;
   status: PaymentStatus;

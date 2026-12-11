@@ -5,8 +5,12 @@ import {
   computeBereavementSplit,
   formatAmount,
   formatMonthArabic,
+  formatRamadanYearArabic,
   getStatusLabelArabic,
+  RAMADAN_DEFAULT_AMOUNT,
+  RAMADAN_FUND_NAME,
   ResolvedMonthEntry,
+  ResolvedRamadanEntry,
   sanitizePhoneForWhatsApp,
 } from './format';
 
@@ -478,5 +482,118 @@ export function buildBereavementReportMessage(params: {
   }
 
   lines.push('——————————————', 'جزاكم الله خيراً وتقبل الله من الجميع.');
+  return lines.join('\n');
+}
+
+export function buildRamadanPersonalReminderMessage(params: {
+  memberName: string;
+  ramadanYear: number;
+  expectedAmount: number;
+  paidAmount: number;
+  currency: string;
+}): string {
+  const remaining = Math.max(0, Math.round((params.expectedAmount - params.paidAmount) * 1000) / 1000);
+  const seasonLabel = formatRamadanYearArabic(params.ramadanYear);
+  const lines: string[] = [
+    `السلام عليكم *${params.memberName}*،`,
+    `تذكير لطيف بمساهمة *${RAMADAN_FUND_NAME}* لـ *${seasonLabel}*.`,
+    '——————————————',
+    `• المبلغ المقرر: ${formatAmount(params.expectedAmount, params.currency)}`,
+  ];
+
+  if (params.paidAmount > 0) {
+    lines.push(`• المدفوع حتى الآن: ${formatAmount(params.paidAmount, params.currency)}`);
+  }
+  lines.push(`• المتبقي للسداد: ${formatAmount(remaining, params.currency)}`);
+  lines.push('——————————————');
+  lines.push('تقبل الله صيامكم وقيامكم، وجزاكم الله خيراً.');
+  return lines.join('\n');
+}
+
+export function buildRamadanGroupUnpaidReminderMessage(params: {
+  ramadanYear: number;
+  entries: ResolvedRamadanEntry[];
+  currency: string;
+}): string {
+  const unpaidEntries = params.entries.filter((e) => e.remainingAmount > 0);
+  const totalRemaining = unpaidEntries.reduce((sum, e) => sum + e.remainingAmount, 0);
+  const seasonLabel = formatRamadanYearArabic(params.ramadanYear);
+
+  const lines: string[] = [
+    `*تذكير بمساهمات ${RAMADAN_FUND_NAME}*`,
+    `الموسم: ${seasonLabel} (${formatAmount(RAMADAN_DEFAULT_AMOUNT, params.currency)} لكل مشترك)`,
+    '——————————————',
+    'السلام عليكم جميعاً، تذكير لطيف للإخوة الذين لم يُكملوا مساهمة شهر رمضان:',
+    '',
+  ];
+
+  unpaidEntries.forEach((entry, index) => {
+    const statusNote =
+      entry.status === 'partial'
+        ? ` (متبقي ${formatAmount(entry.remainingAmount, params.currency)} من ${formatAmount(entry.expectedAmount, params.currency)})`
+        : ` (${formatAmount(entry.remainingAmount, params.currency)})`;
+    lines.push(`${index + 1}. ${entry.member.name}${statusNote}`);
+  });
+
+  lines.push('');
+  lines.push(`*إجمالي المتبقي:* ${formatAmount(totalRemaining, params.currency)}`);
+  lines.push('جزاكم الله خيراً وتقبل الله من الجميع.');
+  return lines.join('\n');
+}
+
+export function buildRamadanReportMessage(params: {
+  mainFundName: string;
+  ramadanYear: number;
+  entries: ResolvedRamadanEntry[];
+  currency: string;
+  includePaidList?: boolean;
+  includeUnpaidList?: boolean;
+  memberRoles?: Record<string, ManagementRoleTag>;
+}): string {
+  const seasonLabel = formatRamadanYearArabic(params.ramadanYear);
+  const totalExpected = params.entries.reduce((s, e) => s + e.expectedAmount, 0);
+  const totalPaid = params.entries.reduce((s, e) => s + e.paidAmount, 0);
+  const totalRemaining = params.entries.reduce((s, e) => s + e.remainingAmount, 0);
+  const rate =
+    totalExpected > 0 ? Math.min(100, Math.round((totalPaid / totalExpected) * 100)) : 0;
+
+  const fullyPaid = params.entries.filter((e) => e.status === 'paid');
+  const withBalance = params.entries.filter((e) => e.remainingAmount > 0);
+
+  const lines: string[] = [
+    `*تقرير ${RAMADAN_FUND_NAME}*`,
+    `الصندوق: ${params.mainFundName}`,
+    `الموسم: ${seasonLabel}`,
+    `المبلغ المقرر: ${formatAmount(RAMADAN_DEFAULT_AMOUNT, params.currency)} لجميع المشتركين`,
+    '——————————————',
+    '*ملخص التحصيل:*',
+    `• عدد المشتركين المشمولين: ${params.entries.length}`,
+    `• إجمالي المطلوب: ${formatAmount(totalExpected, params.currency)}`,
+    `• إجمالي المحصّل: ${formatAmount(totalPaid, params.currency)} (${rate}%)`,
+    `• المتبقي للتحصيل: ${formatAmount(totalRemaining, params.currency)}`,
+    `• المسددون بالكامل: ${fullyPaid.length} من ${params.entries.length}`,
+  ];
+
+  if (params.includePaidList && fullyPaid.length > 0) {
+    lines.push('', `*المسددون بالكامل (${fullyPaid.length}):*`);
+    fullyPaid.forEach((entry) => {
+      const displayName = formatMemberNameWithRole(entry.member, params.memberRoles);
+      lines.push(`✓ ${displayName} — ${formatAmount(entry.paidAmount, params.currency)}`);
+    });
+  }
+
+  if (params.includeUnpaidList && withBalance.length > 0) {
+    lines.push('', `*المتبقي عليهم (${withBalance.length}):*`);
+    withBalance.forEach((entry) => {
+      const displayName = formatMemberNameWithRole(entry.member, params.memberRoles);
+      const paidNote =
+        entry.paidAmount > 0
+          ? `دفع ${formatAmount(entry.paidAmount, params.currency)} · متبقي ${formatAmount(entry.remainingAmount, params.currency)}`
+          : `متبقي ${formatAmount(entry.remainingAmount, params.currency)}`;
+      lines.push(`• ${displayName} — ${paidNote}`);
+    });
+  }
+
+  lines.push('——————————————', 'تقبل الله طاعاتكم وبارك الله في الجميع.');
   return lines.join('\n');
 }

@@ -3,6 +3,8 @@ import {
   handleEnrollManagementSubscribers,
   handleGetAdminContact,
   handleGetManagementSubscribers,
+  handleListRamadanPayments,
+  handleSaveRamadanPayment,
   handleUpdateOwnProfile,
 } from '../../lib/supabaseAdmin.js';
 
@@ -100,6 +102,25 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
     }
     if (req.method === 'POST') {
       const result = await handleEnrollManagementSubscribers(
+        req.headers.authorization,
+        parseBody(req.body)
+      );
+      res.status(result.status).json(result.body);
+      return;
+    }
+    res.setHeader('Allow', 'GET, POST');
+    res.status(405).json({ error: 'Method not allowed' });
+    return;
+  }
+
+  if (action === 'ramadan-payments') {
+    if (req.method === 'GET') {
+      const result = await handleListRamadanPayments(req.headers.authorization);
+      res.status(result.status).json(result.body);
+      return;
+    }
+    if (req.method === 'POST') {
+      const result = await handleSaveRamadanPayment(
         req.headers.authorization,
         parseBody(req.body)
       );

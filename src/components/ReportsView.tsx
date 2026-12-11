@@ -1,18 +1,31 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Check, Copy, FileSpreadsheet, MessageCircle, Printer, Search, UserCheck } from 'lucide-react';
-import { ActivityLogEntry, FamilyMember, MonthlyPayment, UserFund, UserRole } from '../types';
+import {
+  ActivityLogEntry,
+  FamilyMember,
+  MonthlyPayment,
+  RamadanPayment,
+  UserFund,
+  UserRole,
+} from '../types';
 import {
   addMonths,
   BEREAVEMENT_FUND_NAME,
   BEREAVEMENT_MONTHLY_DEDUCTION,
   formatAmount,
   formatMonthArabic,
+  formatRamadanYearArabic,
   formatShortDateArabic,
   getCurrentMonthKey,
+  getCurrentRamadanYear,
   getMonthsBetween,
   getStatusLabelArabic,
   isMemberApplicableForMonth,
+  isMemberApplicableForRamadanYear,
+  RAMADAN_DEFAULT_AMOUNT,
+  RAMADAN_FUND_NAME,
   resolveMemberMonthEntry,
+  resolveMemberRamadanEntry,
   sanitizePhoneForWhatsApp,
 } from '../utils/format';
 import {
@@ -22,6 +35,7 @@ import {
   buildDetailedReportMessage,
   buildGroupReportMessage,
   buildIndividualReportMessage,
+  buildRamadanReportMessage,
   DetailedMonthSummary,
   getWhatsAppUrl,
   GroupPeriodMemberSummary,
@@ -39,13 +53,16 @@ import {
   ManagementRoleBadge,
   ManagementRoleKey,
 } from './ManagementEnrollmentBanner';
+import { RamadanFundReportSection } from './RamadanFundReportSection';
 
 interface ReportsViewProps {
   fund: UserFund;
   members: FamilyMember[];
   payments: MonthlyPayment[];
+  ramadanPayments?: RamadanPayment[];
   activityLogs: ActivityLogEntry[];
   selectedMonth: string;
+  selectedRamadanYear?: number;
   canExportExcel: boolean;
   canViewGroupReports?: boolean;
   canSendWhatsAppReports?: boolean;
@@ -73,14 +90,17 @@ export type ReportMode =
   | 'individual'
   | 'detailed'
   | 'bereavement'
+  | 'ramadan'
   | 'my-report';
 
 export const ReportsView: React.FC<ReportsViewProps> = ({
   fund,
   members,
   payments,
+  ramadanPayments = [],
   activityLogs,
   selectedMonth,
+  selectedRamadanYear,
   canExportExcel,
   canViewGroupReports = true,
   canSendWhatsAppReports = true,
@@ -100,6 +120,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 }) => {
   const personalOnly = isPersonalScopeOnly || !canViewGroupReports;
   const currentMonth = getCurrentMonthKey();
+  const currentRamadanYear = getCurrentRamadanYear();
   const [mode, setMode] = useState<ReportMode>(
     personalOnly ? 'individual' : initialReportMode || 'monthly'
   );
@@ -110,6 +131,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const [bereavementDeductionFilter, setBereavementDeductionFilter] =
     useState<BereavementDeductionFilter>('all');
   const [bereavementSearchQuery, setBereavementSearchQuery] = useState('');
+  const [ramadanYear, setRamadanYear] = useState<number>(
+    selectedRamadanYear || currentRamadanYear
+  );
+  const [ramadanStatusFilter, setRamadanStatusFilter] = useState<DetailedStatusFilter>('all');
+  const [ramadanSearchQuery, setRamadanSearchQuery] = useState('');
   const [myReportStyle, setMyReportStyle] = useState<'summary' | 'detailed'>('detailed');
   const [manualOwnMemberId, setManualOwnMemberId] = useState<string>('');
   const [singleMonth, setSingleMonth] = useState(selectedMonth);
@@ -125,6 +151,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const [includeUnpaidList, setIncludeUnpaidList] = useState(true);
   const [copied, setCopied] = useState(false);
   const [exportingExcel, setExportingExcel] = useState(false);
+
+  useEffect(() => {
+    if (selectedRamadanYear) {
+      setRamadanYear(selectedRamadanYear);
+    }
+  }, [selectedRamadanYear]);
 
   useEffect(() => {
     if (!personalOnly && initialReportMode) {
@@ -554,6 +586,41 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     return members.find((m) => m.id === bereavementMemberFilterId)?.name || 'مشترك محدد';
   }, [bereavementMemberFilterId, members]);
 
+  const ramadanYearOptions = useMemo(() => {
+    const years = new Set<number>();
+    for (let y = Math.min(2024, currentRamadanYear - 2); y <= currentRamadanYear + 3; y += 1) {
+      years.add(y);
+    }
+    years.add(ramadanYear);
+    ramadanPayments.forEach((p) => {
+      if (Number.isInteger(p.ramadanYear)) years.add(p.ramadanYear);
+    });
+    return Array.from(years).sort((a, b) => b - a);
+  }, [currentRamadanYear, ramadanYear, ramadanPayments]);
+
+  const ramadanEntries = useMemo(() => {
+    if (personalOnly) return [];
+    const normalizedQuery = ramadanSearchQuery.trim().toLowerCase();
+    const paymentByMember = new Map<string, RamadanPayment>();
+    ramadanPayments.forEach((p) => {
+      if (p.ramadanYear === ramadanYear) {
+        paymentByMember.set(p.memberId, p);
+      }
+    });
+
+    return members
+      .filter((m) => isMemberApplicableForRamadanYear(m, ramadanYear, paymentByMember.get(m.id)))
+      .map((m) => resolveMemberRamadanEntry(m, ramadanYear, paymentByMember.get(m.id)))
+      .filter((entry) => {
+        if (ramadanStatusFilter !== 'all' && entry.status !== ramadanStatusFilter) return false;
+        if (normalizedQuery) {
+          const haystack = `${entry.member.name} ${entry.member.relation} ${entry.member.phone} ${entry.note}`.toLowerCase();
+          if (!haystack.includes(normalizedQuery)) return false;
+        }
+        return true;
+      });
+  }, [personalOnly, ramadanSearchQuery, ramadanPayments, ramadanYear, members, ramadanStatusFilter]);
+
   const detailedMemberFilterLabel = useMemo(() => {
     if (personalOnly || isMyReportMode) return selectedMember?.name || '';
     if (detailedMemberFilterId === 'all') return 'جميع الأفراد';
@@ -659,6 +726,18 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         memberRoleLabel: selectedRoleLabel,
       });
     }
+    if (effectiveMode === 'ramadan') {
+      if (personalOnly) return '';
+      return buildRamadanReportMessage({
+        mainFundName: fund.fundName,
+        ramadanYear,
+        entries: ramadanEntries,
+        currency: fund.currency,
+        includePaidList,
+        includeUnpaidList,
+        memberRoles: memberRoleMap,
+      });
+    }
     if (effectiveMode === 'bereavement') {
       if (personalOnly) return '';
       return buildBereavementReportMessage({
@@ -728,6 +807,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     detailedMemberSummaries,
     bereavementMonthSummaries,
     bereavementMemberSummaries,
+    ramadanYear,
+    ramadanEntries,
     detailedStatusFilter,
     detailedMemberFilterLabel,
     includePaidList,
@@ -849,6 +930,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   { id: 'individual', label: 'تقرير فردي' },
                   { id: 'detailed', label: 'تقرير مفصل' },
                   { id: 'bereavement', label: BEREAVEMENT_FUND_NAME },
+                  { id: 'ramadan', label: 'صندوق شهر رمضان' },
                   ...(showMyReportTab
                     ? [{ id: 'my-report' as const, label: 'تقريري الشخصي' }]
                     : []),
@@ -870,7 +952,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             </div>
           )}
 
-          {!isSingleMonthSelection && (
+          {!isSingleMonthSelection && effectiveMode !== 'ramadan' && (
             <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
@@ -1005,6 +1087,17 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           </div>
         )}
 
+        {effectiveMode === 'ramadan' && !personalOnly && (
+          <div className="bg-amber-50/70 border border-amber-200 rounded-xl px-4 py-3 space-y-0.5">
+            <div className="text-xs sm:text-sm font-bold text-amber-950">
+              تقرير {RAMADAN_FUND_NAME} ({formatAmount(RAMADAN_DEFAULT_AMOUNT, fund.currency)} لجميع المشتركين)
+            </div>
+            <p className="text-[11px] text-amber-900/80">
+              يُظهر حالة تحصيل مساهمة شهر رمضان السنوية ({formatAmount(RAMADAN_DEFAULT_AMOUNT, fund.currency)} لكل مشترك) بشكل مستقل عن الاشتراك الشهري، مع إمكانية الطباعة والمشاركة عبر واتساب والتصدير إلى Excel.
+            </p>
+          </div>
+        )}
+
         <div
           className={`grid grid-cols-1 gap-3 ${
             isRenderingDetailedView || effectiveMode === 'bereavement'
@@ -1012,7 +1105,54 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               : 'sm:grid-cols-3'
           }`}
         >
-          {isSingleMonthSelection ? (
+          {effectiveMode === 'ramadan' && !personalOnly ? (
+            <>
+              <div>
+                <label className="block text-xs font-medium text-slate-500 mb-1">
+                  موسم شهر رمضان
+                </label>
+                <select
+                  value={ramadanYear}
+                  onChange={(e) => setRamadanYear(Number(e.target.value))}
+                  className="w-full h-11 px-3 rounded-lg border border-slate-300 text-sm text-slate-900 bg-white"
+                >
+                  {ramadanYearOptions.map((y) => (
+                    <option key={y} value={y}>
+                      {formatRamadanYearArabic(y)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-500 mb-1">حالة السداد</label>
+                <select
+                  value={ramadanStatusFilter}
+                  onChange={(e) => setRamadanStatusFilter(e.target.value as DetailedStatusFilter)}
+                  className="w-full h-11 px-3 rounded-lg border border-slate-300 text-sm text-slate-900 bg-white"
+                >
+                  <option value="all">جميع الحالات</option>
+                  <option value="paid">مدفوع</option>
+                  <option value="partial">جزئي</option>
+                  <option value="unpaid">لم يدفع</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-500 mb-1">
+                  بحث بالاسم أو الملاحظة
+                </label>
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="search"
+                    value={ramadanSearchQuery}
+                    onChange={(e) => setRamadanSearchQuery(e.target.value)}
+                    placeholder="ابحث باسم المشترك..."
+                    className="w-full h-11 pr-10 pl-3 rounded-lg border border-slate-300 text-sm text-slate-900 placeholder:text-slate-400"
+                  />
+                </div>
+              </div>
+            </>
+          ) : isSingleMonthSelection ? (
             <div>
               <label className="block text-xs font-medium text-slate-500 mb-1">الشهر المطلوب</label>
               <input
@@ -1238,6 +1378,45 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             أو أضف نفسك في تبويب «أفراد العائلة» ثم اربط حسابك من «الإدارة والسجل ← إدارة المستخدمين».
           </p>
         </div>
+      ) : effectiveMode === 'ramadan' && !personalOnly ? (
+        <RamadanFundReportSection
+          fund={fund}
+          ramadanYear={ramadanYear}
+          entries={ramadanEntries}
+          includePaidList={includePaidList}
+          includeUnpaidList={includeUnpaidList}
+          onChangeIncludePaidList={setIncludePaidList}
+          onChangeIncludeUnpaidList={setIncludeUnpaidList}
+          canExportExcel={canExportExcel}
+          canSendWhatsAppReports={canSendWhatsAppReports}
+          exportingExcel={exportingExcel}
+          whatsappText={whatsappText}
+          whatsappUrl={whatsappUrl}
+          copied={copied}
+          adminContact={adminContact}
+          senderName={senderDisplayName}
+          memberRoleMap={memberRoleMap}
+          onCopy={handleCopy}
+          onExportExcel={async () => {
+            setExportingExcel(true);
+            try {
+              const { exportRamadanReportToExcel } = await import('../utils/excel');
+              exportRamadanReportToExcel({
+                fund,
+                members,
+                ramadanPayments,
+                ramadanYear,
+                statusFilter: ramadanStatusFilter,
+                searchQuery: ramadanSearchQuery,
+              });
+              onNotify(`تم تصدير تقرير ${RAMADAN_FUND_NAME} إلى Excel بنجاح.`);
+            } catch {
+              onNotify('تعذّر تصدير ملف Excel. يرجى المحاولة مجدداً.');
+            } finally {
+              setExportingExcel(false);
+            }
+          }}
+        />
       ) : effectiveMode === 'bereavement' && !personalOnly ? (
         <BereavementFundReportSection
           fund={fund}

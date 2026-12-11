@@ -1254,6 +1254,56 @@ CREATE POLICY "fund_attachments_delete_admin_supervisor"
   );
 
 -- ============================================================================
+-- 5b. RAMADAN COLLECTION FUND PAYMENTS (10 BHD per subscriber per Ramadan year)
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS public.ramadan_payments (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  member_id UUID NOT NULL REFERENCES public.family_members(id) ON DELETE CASCADE,
+  ramadan_year INTEGER NOT NULL CHECK (ramadan_year BETWEEN 2020 AND 2099),
+  expected_amount NUMERIC(12, 3) NOT NULL DEFAULT 10
+    CHECK (expected_amount >= 0 AND expected_amount <= 1000000),
+  paid_amount NUMERIC(12, 3) NOT NULL DEFAULT 0
+    CHECK (paid_amount >= 0 AND paid_amount <= 1000000),
+  status TEXT NOT NULL DEFAULT 'unpaid'
+    CHECK (status IN ('paid', 'partial', 'unpaid')),
+  paid_date TEXT NOT NULL DEFAULT ''
+    CHECK (paid_date = '' OR paid_date ~ '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$'),
+  note TEXT NOT NULL DEFAULT '' CHECK (char_length(note) <= 160),
+  last_reminded_at TIMESTAMPTZ,
+  recorded_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+  updated_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT ramadan_payments_member_year_unique UNIQUE (member_id, ramadan_year)
+);
+
+ALTER TABLE public.ramadan_payments ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "ramadan_payments_select_approved" ON public.ramadan_payments;
+CREATE POLICY "ramadan_payments_select_approved"
+  ON public.ramadan_payments FOR SELECT
+  TO authenticated
+  USING (
+    public.has_any_role(ARRAY['admin', 'supervisor', 'viewer'])
+    OR (
+      public.has_any_role(ARRAY['member'])
+      AND EXISTS (
+        SELECT 1
+        FROM public.profiles p
+        WHERE p.id = auth.uid()
+          AND p.linked_member_id = ramadan_payments.member_id
+      )
+    )
+  );
+
+DROP POLICY IF EXISTS "ramadan_payments_write_admin_supervisor" ON public.ramadan_payments;
+CREATE POLICY "ramadan_payments_write_admin_supervisor"
+  ON public.ramadan_payments FOR ALL
+  TO authenticated
+  USING (public.has_any_role(ARRAY['admin', 'supervisor']))
+  WITH CHECK (public.has_any_role(ARRAY['admin', 'supervisor']));
+
+-- ============================================================================
 -- 6. REALTIME PUBLICATION (Live Multi-User Synchronization)
 -- ============================================================================
 
@@ -1265,6 +1315,7 @@ BEGIN
     'fund_settings',
     'family_members',
     'monthly_payments',
+    'ramadan_payments',
     'payment_attachments',
     'profiles',
     'activity_logs',

@@ -1,14 +1,19 @@
-import { ActivityLogEntry, FamilyMember, MonthlyPayment, UserFund } from '../types';
+import { ActivityLogEntry, FamilyMember, MonthlyPayment, RamadanPayment, UserFund } from '../types';
 import {
   BEREAVEMENT_FUND_NAME,
   BEREAVEMENT_MONTHLY_DEDUCTION,
   computeBereavementSplit,
   formatMonthArabic,
+  formatRamadanYearArabic,
   getCurrentMonthKey,
   getMonthsBetween,
   getStatusLabelArabic,
   isMemberApplicableForMonth,
+  isMemberApplicableForRamadanYear,
+  RAMADAN_DEFAULT_AMOUNT,
+  RAMADAN_FUND_NAME,
   resolveMemberMonthEntry,
+  resolveMemberRamadanEntry,
 } from './format';
 
 function escapeXml(value: string | number | boolean | null | undefined): string {
@@ -1065,4 +1070,192 @@ export function exportBereavementReportToExcel(
       ? `bereavement-support-fund-${fromMonth}.xls`
       : `bereavement-support-fund-${fromMonth}-to-${toMonth}.xls`
   );
+}
+
+export interface ExportRamadanReportToExcelParams {
+  fund: UserFund;
+  members: FamilyMember[];
+  ramadanPayments: RamadanPayment[];
+  ramadanYear: number;
+  statusFilter?: 'all' | 'paid' | 'partial' | 'unpaid';
+  searchQuery?: string;
+}
+
+/**
+ * Exports a dedicated 3-sheet Excel report for "صندوق الجمع لشهر رمضان" (10 BHD per subscriber).
+ */
+export function exportRamadanReportToExcel(params: ExportRamadanReportToExcelParams): void {
+  const {
+    fund,
+    members,
+    ramadanPayments,
+    ramadanYear,
+    statusFilter = 'all',
+    searchQuery = '',
+  } = params;
+
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const seasonLabel = formatRamadanYearArabic(ramadanYear);
+
+  const paymentByMemberForYear = new Map<string, RamadanPayment>();
+  ramadanPayments.forEach((p) => {
+    if (p.ramadanYear === ramadanYear) {
+      paymentByMemberForYear.set(p.memberId, p);
+    }
+  });
+
+  const memberById = new Map<string, FamilyMember>();
+  members.forEach((m) => memberById.set(m.id, m));
+
+  const entries = members
+    .filter((m) =>
+      isMemberApplicableForRamadanYear(m, ramadanYear, paymentByMemberForYear.get(m.id))
+    )
+    .map((m) => resolveMemberRamadanEntry(m, ramadanYear, paymentByMemberForYear.get(m.id)))
+    .filter((entry) => {
+      if (statusFilter !== 'all' && entry.status !== statusFilter) return false;
+      if (normalizedQuery) {
+        const haystack = `${entry.member.name} ${entry.member.relation} ${entry.member.phone} ${entry.note}`.toLowerCase();
+        if (!haystack.includes(normalizedQuery)) return false;
+      }
+      return true;
+    });
+
+  const totalExpected = entries.reduce((s, e) => s + e.expectedAmount, 0);
+  const totalPaid = entries.reduce((s, e) => s + e.paidAmount, 0);
+  const totalRemaining = entries.reduce((s, e) => s + e.remainingAmount, 0);
+  const rate =
+    totalExpected > 0 ? Math.min(100, Math.round((totalPaid / totalExpected) * 100)) : 0;
+  const paidCount = entries.filter((e) => e.status === 'paid').length;
+  const partialCount = entries.filter((e) => e.status === 'partial').length;
+  const unpaidCount = entries.filter((e) => e.status === 'unpaid').length;
+
+  // Sheet 1: Executive Summary
+  const summaryRows: string[] = [
+    buildRow([buildCell(`تقرير ${RAMADAN_FUND_NAME} - ${seasonLabel}`, 'String', 'Header')]),
+    buildRow([buildCell('الصندوق الأساسي', 'String', 'Header'), buildCell(fund.fundName)]),
+    buildRow([buildCell('موسم شهر رمضان', 'String', 'Header'), buildCell(seasonLabel)]),
+    buildRow([
+      buildCell('المبلغ المقرر لكل مشترك', 'String', 'Header'),
+      buildCell(`${RAMADAN_DEFAULT_AMOUNT} ${fund.currency}`),
+    ]),
+    buildRow([
+      buildCell('تصفية الحالة', 'String', 'Header'),
+      buildCell(statusFilter === 'all' ? 'جميع الحالات' : getStatusLabelArabic(statusFilter)),
+    ]),
+    buildRow([
+      buildCell('تاريخ الإصدار', 'String', 'Header'),
+      buildCell(new Date().toLocaleDateString('en-GB')),
+    ]),
+    buildRow([
+      buildCell('عدد المشتركين المشمولين', 'String', 'Header'),
+      buildCell(entries.length, 'Number'),
+    ]),
+    buildRow([
+      buildCell(`إجمالي المطلوب (${fund.currency})`, 'String', 'Header'),
+      buildCell(totalExpected, 'Number'),
+    ]),
+    buildRow([
+      buildCell(`إجمالي المحصّل (${fund.currency})`, 'String', 'Header'),
+      buildCell(totalPaid, 'Number'),
+    ]),
+    buildRow([
+      buildCell(`إجمالي المتبقي (${fund.currency})`, 'String', 'Header'),
+      buildCell(totalRemaining, 'Number'),
+    ]),
+    buildRow([buildCell('نسبة التحصيل (%)', 'String', 'Header'), buildCell(rate, 'Number')]),
+    buildRow([buildCell('المسددون بالكامل', 'String', 'Header'), buildCell(paidCount, 'Number')]),
+    buildRow([
+      buildCell('الدفع الجزئي', 'String', 'Header'),
+      buildCell(partialCount, 'Number'),
+    ]),
+    buildRow([buildCell('لم يدفعوا بعد', 'String', 'Header'), buildCell(unpaidCount, 'Number')]),
+  ];
+
+  // Sheet 2: Subscribers Status for Target Ramadan Year
+  const subscriberRows: string[] = [
+    buildRow([
+      buildCell('الاسم', 'String', 'Header'),
+      buildCell('صلة القرابة', 'String', 'Header'),
+      buildCell('رقم الهاتف', 'String', 'Header'),
+      buildCell(`المقرر (${fund.currency})`, 'String', 'Header'),
+      buildCell(`المدفوع (${fund.currency})`, 'String', 'Header'),
+      buildCell(`المتبقي (${fund.currency})`, 'String', 'Header'),
+      buildCell('الحالة', 'String', 'Header'),
+      buildCell('تاريخ الدفع', 'String', 'Header'),
+      buildCell('ملاحظة', 'String', 'Header'),
+    ]),
+  ];
+
+  entries.forEach((entry) => {
+    subscriberRows.push(
+      buildRow([
+        buildCell(entry.member.name),
+        buildCell(entry.member.relation || '-'),
+        buildCell(entry.member.phone || '-'),
+        buildCell(entry.expectedAmount, 'Number'),
+        buildCell(entry.paidAmount, 'Number'),
+        buildCell(entry.remainingAmount, 'Number'),
+        buildCell(getStatusLabelArabic(entry.status)),
+        buildCell(entry.paidDate),
+        buildCell(entry.note),
+      ])
+    );
+  });
+
+  if (entries.length > 0) {
+    subscriberRows.push(
+      buildRow([
+        buildCell('الإجمالي', 'String', 'Header'),
+        buildCell(`${entries.length} مشترك`, 'String', 'Header'),
+        buildCell('', 'String', 'Header'),
+        buildCell(totalExpected, 'Number', 'Header'),
+        buildCell(totalPaid, 'Number', 'Header'),
+        buildCell(totalRemaining, 'Number', 'Header'),
+        buildCell(`${rate}%`, 'String', 'Header'),
+        buildCell('', 'String', 'Header'),
+        buildCell('', 'String', 'Header'),
+      ])
+    );
+  }
+
+  // Sheet 3: All Recorded Ramadan Payments Across Years (scoped to passed members)
+  const scopedMemberIds = new Set(members.map((m) => m.id));
+  const historyRows: string[] = [
+    buildRow([
+      buildCell('سنة رمضان', 'String', 'Header'),
+      buildCell('المشترك', 'String', 'Header'),
+      buildCell(`المقرر (${fund.currency})`, 'String', 'Header'),
+      buildCell(`المدفوع (${fund.currency})`, 'String', 'Header'),
+      buildCell('الحالة', 'String', 'Header'),
+      buildCell('تاريخ الدفع', 'String', 'Header'),
+      buildCell('ملاحظة', 'String', 'Header'),
+    ]),
+  ];
+
+  [...ramadanPayments]
+    .filter((p) => scopedMemberIds.has(p.memberId))
+    .sort((a, b) => b.ramadanYear - a.ramadanYear)
+    .forEach((p) => {
+      const memberName = memberById.get(p.memberId)?.name || p.memberId;
+      historyRows.push(
+        buildRow([
+          buildCell(formatRamadanYearArabic(p.ramadanYear)),
+          buildCell(memberName),
+          buildCell(p.expectedAmount, 'Number'),
+          buildCell(p.paidAmount, 'Number'),
+          buildCell(getStatusLabelArabic(p.status)),
+          buildCell(p.paidDate),
+          buildCell(p.note),
+        ])
+      );
+    });
+
+  const sheets: string[] = [
+    buildWorksheet('ملخص صندوق شهر رمضان', summaryRows),
+    buildWorksheet(`مشتركو رمضان ${ramadanYear}`, subscriberRows),
+    buildWorksheet('سجل دفعات رمضان', historyRows),
+  ];
+
+  downloadWorkbookXml(sheets, `ramadan-collection-fund-${ramadanYear}.xls`);
 }

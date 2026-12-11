@@ -16,6 +16,7 @@ import {
   handleGetAdminContact,
   handleGetBootstrapStatus,
   handleGetManagementSubscribers,
+  handleListRamadanPayments,
   handleListRecoveryRequests,
   handleListUsers,
   handleMigrateLocalData,
@@ -23,6 +24,7 @@ import {
   handlePhoneRegister,
   handleResolveRecoveryRequest,
   handleRevokeUserSessions,
+  handleSaveRamadanPayment,
   handleUpdateOwnProfile,
   handleUpdateUser,
 } from './lib/supabaseAdmin.js';
@@ -105,6 +107,19 @@ async function startServer() {
     res.setHeader('Cache-Control', 'no-store');
     const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
     const result = await handleEnrollManagementSubscribers(req.headers.authorization, body);
+    res.status(result.status).json(result.body);
+  });
+
+  app.get('/api/account/ramadan-payments', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const result = await handleListRamadanPayments(req.headers.authorization);
+    res.status(result.status).json(result.body);
+  });
+
+  app.post('/api/account/ramadan-payments', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const result = await handleSaveRamadanPayment(req.headers.authorization, body);
     res.status(result.status).json(result.body);
   });
 

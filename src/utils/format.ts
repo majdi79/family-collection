@@ -1,4 +1,4 @@
-import { FamilyMember, MonthlyPayment, PaymentStatus } from '../types';
+import { FamilyMember, MonthlyPayment, PaymentStatus, RamadanPayment } from '../types';
 
 export const ARABIC_MONTHS = [
   'يناير',
@@ -309,4 +309,86 @@ export function formatShortDateArabic(isoDate: string): string {
   const monthIdx = Number(m) - 1;
   if (monthIdx < 0 || monthIdx > 11) return isoDate;
   return `${Number(d)} ${ARABIC_MONTHS[monthIdx]} ${y}`;
+}
+
+export const RAMADAN_FUND_NAME = 'صندوق الجمع لشهر رمضان';
+export const RAMADAN_DEFAULT_AMOUNT = 10;
+
+export function getCurrentRamadanYear(): number {
+  return new Date().getFullYear();
+}
+
+export function getHijriYearForGregorianRamadan(gregorianYear: number): number | null {
+  try {
+    // Approximate Hijri year matching Ramadan in the given Gregorian year
+    // Use mid-year Islamic calendar conversion and adjust cleanly
+    const fmt = new Intl.DateTimeFormat('en-u-ca-islamic-umalqura', {
+      year: 'numeric',
+    });
+    const probe = new Date(gregorianYear, 2, 15);
+    const parts = fmt.formatToParts(probe);
+    const yr = Number(parts.find((p) => p.type === 'year')?.value);
+    if (Number.isFinite(yr) && yr > 1300 && yr < 1600) {
+      return yr;
+    }
+  } catch {
+    // ignore Intl fallback
+  }
+  return Math.round((gregorianYear - 622) * (33 / 32));
+}
+
+export function formatRamadanYearArabic(ramadanYear: number): string {
+  const hijriYear = getHijriYearForGregorianRamadan(ramadanYear);
+  return hijriYear ? `رمضان ${ramadanYear} (${hijriYear} هـ)` : `رمضان ${ramadanYear}`;
+}
+
+export interface ResolvedRamadanEntry {
+  member: FamilyMember;
+  ramadanYear: number;
+  payment?: RamadanPayment;
+  expectedAmount: number;
+  paidAmount: number;
+  remainingAmount: number;
+  status: PaymentStatus;
+  paidDate: string;
+  note: string;
+}
+
+export function isMemberApplicableForRamadanYear(
+  member: FamilyMember,
+  ramadanYear: number,
+  payment?: RamadanPayment
+): boolean {
+  if (payment) return true;
+  if (!member.isActive) return false;
+  const startYear = Number(String(member.startMonth || '').slice(0, 4));
+  if (Number.isFinite(startYear) && startYear > ramadanYear) {
+    return false;
+  }
+  return true;
+}
+
+export function resolveMemberRamadanEntry(
+  member: FamilyMember,
+  ramadanYear: number,
+  payment?: RamadanPayment
+): ResolvedRamadanEntry {
+  const expectedAmount = payment ? payment.expectedAmount : RAMADAN_DEFAULT_AMOUNT;
+  const paidAmount = payment ? payment.paidAmount : 0;
+  const remainingAmount = Math.max(0, roundCurrency(expectedAmount - paidAmount));
+  const status: PaymentStatus = payment
+    ? payment.status
+    : computePaymentStatus(paidAmount, expectedAmount);
+
+  return {
+    member,
+    ramadanYear,
+    payment,
+    expectedAmount,
+    paidAmount,
+    remainingAmount,
+    status,
+    paidDate: payment?.paidDate ?? '',
+    note: payment?.note ?? '',
+  };
 }

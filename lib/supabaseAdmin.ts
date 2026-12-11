@@ -371,7 +371,7 @@ function extractBearerToken(authHeader: string | string[] | undefined): string |
 async function logAdminActivity(
   adminClient: SupabaseClient,
   actor: { id: string | null; full_name: string; username: string; role: string },
-  action: 'backup' | 'restore' | 'migrate' | 'user_manage',
+  action: 'create' | 'update' | 'delete' | 'backup' | 'restore' | 'migrate' | 'user_manage',
   entityType: string,
   entityId: string | null,
   summary: string,
@@ -1490,6 +1490,366 @@ export async function handleEnrollManagementSubscribers(
       alreadyEnrolledCount,
       subscribers: refreshedList,
     },
+  };
+}
+
+// ============================================================================
+// Ramadan Month Collection Fund ("صندوق الجمع لشهر رمضان" — 10 BHD / subscriber)
+// Uses public.ramadan_payments when available, with automatic durable fallback
+// on public.activity_logs (entity_type = 'ramadan_payment') so live Supabase
+// deployments work immediately without manual SQL migrations.
+// ============================================================================
+
+const RAMADAN_DEFAULT_AMOUNT_SERVER = 10;
+
+interface ServerRamadanPayment {
+  id: string;
+  memberId: string;
+  ramadanYear: number;
+  expectedAmount: number;
+  paidAmount: number;
+  status: 'paid' | 'partial' | 'unpaid';
+  paidDate: string;
+  note: string;
+  lastRemindedAt: string | null;
+  recordedBy: string | null;
+  updatedBy: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+function isMissingRamadanTableError(err: { code?: string; message?: string } | null): boolean {
+  if (!err) return false;
+  const code = String(err.code || '');
+  const msg = String(err.message || '').toLowerCase();
+  return (
+    code === '42P01' ||
+    code === 'PGRST205' ||
+    msg.includes('ramadan_payments') && (msg.includes('does not exist') || msg.includes('schema cache'))
+  );
+}
+
+function computeServerPaymentStatus(
+  paidAmount: number,
+  expectedAmount: number
+): 'paid' | 'partial' | 'unpaid' {
+  if (expectedAmount <= 0) return 'paid';
+  if (paidAmount >= expectedAmount) return 'paid';
+  if (paidAmount > 0) return 'partial';
+  return 'unpaid';
+}
+
+function mapRamadanTableRow(row: Record<string, unknown>): ServerRamadanPayment {
+  const expectedAmount = Number(row.expected_amount ?? RAMADAN_DEFAULT_AMOUNT_SERVER);
+  const paidAmount = Number(row.paid_amount ?? 0);
+  const statusRaw = String(row.status || '');
+  const status: 'paid' | 'partial' | 'unpaid' =
+    statusRaw === 'paid' || statusRaw === 'partial' || statusRaw === 'unpaid'
+      ? statusRaw
+      : computeServerPaymentStatus(paidAmount, expectedAmount);
+  return {
+    id: String(row.id),
+    memberId: String(row.member_id),
+    ramadanYear: Number(row.ramadan_year),
+    expectedAmount,
+    paidAmount,
+    status,
+    paidDate: typeof row.paid_date === 'string' ? row.paid_date : '',
+    note: typeof row.note === 'string' ? row.note : '',
+    lastRemindedAt: typeof row.last_reminded_at === 'string' ? row.last_reminded_at : null,
+    recordedBy: typeof row.recorded_by === 'string' ? row.recorded_by : null,
+    updatedBy: typeof row.updated_by === 'string' ? row.updated_by : null,
+    createdAt: typeof row.created_at === 'string' ? row.created_at : undefined,
+    updatedAt: typeof row.updated_at === 'string' ? row.updated_at : undefined,
+  };
+}
+
+function mapActivityLogToRamadanPayment(row: Record<string, unknown>): ServerRamadanPayment | null {
+  const meta =
+    row.metadata && typeof row.metadata === 'object' && !Array.isArray(row.metadata)
+      ? (row.metadata as Record<string, unknown>)
+      : null;
+  if (!meta) return null;
+  const memberId = typeof meta.memberId === 'string' ? meta.memberId : '';
+  const ramadanYear = Number(meta.ramadanYear);
+  if (!UUID_RE.test(memberId) || !Number.isInteger(ramadanYear) || ramadanYear < 2020 || ramadanYear > 2099) {
+    return null;
+  }
+  const expectedAmount = Number(meta.expectedAmount ?? RAMADAN_DEFAULT_AMOUNT_SERVER);
+  const paidAmount = Number(meta.paidAmount ?? 0);
+  const statusRaw = String(meta.status || '');
+  const status: 'paid' | 'partial' | 'unpaid' =
+    statusRaw === 'paid' || statusRaw === 'partial' || statusRaw === 'unpaid'
+      ? statusRaw
+      : computeServerPaymentStatus(paidAmount, expectedAmount);
+
+  return {
+    id: String(row.id),
+    memberId,
+    ramadanYear,
+    expectedAmount: Number.isFinite(expectedAmount) ? expectedAmount : RAMADAN_DEFAULT_AMOUNT_SERVER,
+    paidAmount: Number.isFinite(paidAmount) ? paidAmount : 0,
+    status,
+    paidDate: typeof meta.paidDate === 'string' ? meta.paidDate : '',
+    note: typeof meta.note === 'string' ? meta.note : '',
+    lastRemindedAt: typeof meta.lastRemindedAt === 'string' ? meta.lastRemindedAt : null,
+    recordedBy: typeof meta.recordedBy === 'string' ? meta.recordedBy : null,
+    updatedBy: typeof meta.updatedBy === 'string' ? meta.updatedBy : null,
+    createdAt: typeof row.created_at === 'string' ? row.created_at : undefined,
+    updatedAt: typeof meta.updatedAt === 'string' ? meta.updatedAt : (typeof row.created_at === 'string' ? row.created_at : undefined),
+  };
+}
+
+export async function handleListRamadanPayments(
+  authHeader: string | string[] | undefined
+): Promise<ApiResult> {
+  const auth = await authenticateRequest(authHeader, ['admin', 'supervisor', 'viewer', 'member']);
+  if ('failure' in auth) return auth.failure;
+
+  const isMemberOnly = auth.actor.role === 'member';
+  const linkedMemberId =
+    typeof auth.actor.linked_member_id === 'string' && UUID_RE.test(auth.actor.linked_member_id)
+      ? auth.actor.linked_member_id
+      : null;
+
+  if (isMemberOnly && !linkedMemberId) {
+    return { status: 200, body: { payments: [] } };
+  }
+
+  // Primary table lookup (ramadan_payments)
+  let query = auth.adminClient
+    .from('ramadan_payments')
+    .select('*')
+    .order('ramadan_year', { ascending: false })
+    .order('updated_at', { ascending: false });
+
+  if (isMemberOnly && linkedMemberId) {
+    query = query.eq('member_id', linkedMemberId);
+  }
+
+  const { data: tableRows, error: tableErr } = await query;
+
+  if (!tableErr) {
+    const payments = (tableRows ?? []).map((r) =>
+      mapRamadanTableRow(r as Record<string, unknown>)
+    );
+    return { status: 200, body: { payments } };
+  }
+
+  if (!isMissingRamadanTableError(tableErr)) {
+    return {
+      status: 500,
+      body: { error: `تعذّر تحميل سجل صندوق شهر رمضان: ${tableErr.message}` },
+    };
+  }
+
+  // Automatic durable fallback on public.activity_logs (entity_type = 'ramadan_payment')
+  const { data: logRows, error: logErr } = await auth.adminClient
+    .from('activity_logs')
+    .select('id, entity_id, metadata, created_at')
+    .eq('entity_type', 'ramadan_payment')
+    .order('created_at', { ascending: false })
+    .limit(5000);
+
+  if (logErr) {
+    return {
+      status: 500,
+      body: { error: `تعذّر تحميل سجل صندوق شهر رمضان: ${logErr.message}` },
+    };
+  }
+
+  const latestByKey = new Map<string, ServerRamadanPayment>();
+  for (const row of logRows ?? []) {
+    const parsed = mapActivityLogToRamadanPayment(row as Record<string, unknown>);
+    if (!parsed) continue;
+    if (isMemberOnly && linkedMemberId && parsed.memberId !== linkedMemberId) {
+      continue;
+    }
+    const key = `${parsed.memberId}_${parsed.ramadanYear}`;
+    if (!latestByKey.has(key)) {
+      latestByKey.set(key, parsed);
+    }
+  }
+
+  return {
+    status: 200,
+    body: { payments: Array.from(latestByKey.values()) },
+  };
+}
+
+export async function handleSaveRamadanPayment(
+  authHeader: string | string[] | undefined,
+  body: Record<string, unknown>
+): Promise<ApiResult> {
+  const auth = await authenticateRequest(authHeader, ['admin', 'supervisor']);
+  if ('failure' in auth) return auth.failure;
+
+  const memberId = typeof body.memberId === 'string' ? body.memberId.trim() : '';
+  if (!UUID_RE.test(memberId)) {
+    return { status: 400, body: { error: 'معرّف المشترك غير صالح.' } };
+  }
+
+  const ramadanYear = Number(body.ramadanYear);
+  if (!Number.isInteger(ramadanYear) || ramadanYear < 2020 || ramadanYear > 2099) {
+    return { status: 400, body: { error: 'سنة شهر رمضان غير صالحة (يجب أن تكون بين 2020 و 2099).' } };
+  }
+
+  const rawExpected =
+    body.expectedAmount === undefined || body.expectedAmount === null
+      ? RAMADAN_DEFAULT_AMOUNT_SERVER
+      : Number(body.expectedAmount);
+  const rawPaid = Number(body.paidAmount ?? 0);
+
+  if (!Number.isFinite(rawExpected) || rawExpected < 0 || rawExpected > 1000000) {
+    return { status: 400, body: { error: 'المبلغ المقرر لرمضان غير صالح.' } };
+  }
+  if (!Number.isFinite(rawPaid) || rawPaid < 0 || rawPaid > 1000000) {
+    return { status: 400, body: { error: 'المبلغ المدفوع غير صالح.' } };
+  }
+
+  const expectedAmount = Math.round(rawExpected * 1000) / 1000;
+  const paidAmount = Math.round(rawPaid * 1000) / 1000;
+  const status = computeServerPaymentStatus(paidAmount, expectedAmount);
+
+  const rawPaidDate = typeof body.paidDate === 'string' ? body.paidDate.trim() : '';
+  if (!DATE_STR_RE.test(rawPaidDate)) {
+    return { status: 400, body: { error: 'صيغة تاريخ الدفع غير صالحة.' } };
+  }
+  const paidDate = status === 'unpaid' ? '' : rawPaidDate;
+  const note = sanitizeText(body.note, 160);
+  const reminderOnly = body.reminderOnly === true;
+
+  // Verify target member exists
+  const { data: memberRow, error: memberErr } = await auth.adminClient
+    .from('family_members')
+    .select('id, name')
+    .eq('id', memberId)
+    .maybeSingle();
+
+  if (memberErr || !memberRow) {
+    return { status: 404, body: { error: 'لم يتم العثور على سجل المشترك المطلوب.' } };
+  }
+
+  const nowIso = new Date().toISOString();
+  const lastRemindedAt = reminderOnly
+    ? nowIso
+    : typeof body.lastRemindedAt === 'string' && body.lastRemindedAt
+      ? body.lastRemindedAt
+      : null;
+
+  const memberName = sanitizeText(memberRow.name, 80) || 'مشترك';
+  const summaryText = reminderOnly
+    ? `إرسال تذكير صندوق الجمع لشهر رمضان ${ramadanYear}: ${memberName}`
+    : status === 'paid'
+      ? `تسجيل دفع صندوق الجمع لشهر رمضان ${ramadanYear}: ${memberName} (${paidAmount} د.ب)`
+      : status === 'partial'
+        ? `تسجيل دفع جزئي لصندوق شهر رمضان ${ramadanYear}: ${memberName} (${paidAmount} من ${expectedAmount} د.ب)`
+        : `تحديث حالة صندوق شهر رمضان ${ramadanYear}: ${memberName} (لم يدفع)`;
+
+  // Attempt primary ramadan_payments table upsert first
+  const { data: upserted, error: upsertErr } = await auth.adminClient
+    .from('ramadan_payments')
+    .upsert(
+      {
+        member_id: memberId,
+        ramadan_year: ramadanYear,
+        expected_amount: expectedAmount,
+        paid_amount: paidAmount,
+        status,
+        paid_date: paidDate,
+        note,
+        last_reminded_at: lastRemindedAt,
+        recorded_by: auth.actor.id,
+        updated_by: auth.actor.id,
+        updated_at: nowIso,
+      },
+      { onConflict: 'member_id,ramadan_year' }
+    )
+    .select('*')
+    .single();
+
+  if (!upsertErr && upserted) {
+    await logAdminActivity(
+      auth.adminClient,
+      auth.actor,
+      'update',
+      'ramadan_payment',
+      `${memberId}_${ramadanYear}`,
+      summaryText,
+      {
+        memberId,
+        ramadanYear,
+        expectedAmount,
+        paidAmount,
+        status,
+        paidDate,
+        note,
+        lastRemindedAt,
+        recordedBy: auth.actor.id,
+        updatedBy: auth.actor.id,
+        updatedAt: nowIso,
+      }
+    );
+    return {
+      status: 200,
+      body: { payment: mapRamadanTableRow(upserted as Record<string, unknown>) },
+    };
+  }
+
+  if (upsertErr && !isMissingRamadanTableError(upsertErr)) {
+    return {
+      status: 500,
+      body: { error: `تعذّر حفظ دفعة صندوق شهر رمضان: ${upsertErr.message}` },
+    };
+  }
+
+  // Fallback durable persistence on activity_logs when ramadan_payments table hasn't been created yet
+  const entityKey = `${memberId}_${ramadanYear}`;
+  const metadata = {
+    memberId,
+    ramadanYear,
+    expectedAmount,
+    paidAmount,
+    status,
+    paidDate,
+    note,
+    lastRemindedAt,
+    recordedBy: auth.actor.id,
+    updatedBy: auth.actor.id,
+    updatedAt: nowIso,
+  };
+
+  const { data: insertedLog, error: logInsertErr } = await auth.adminClient
+    .from('activity_logs')
+    .insert({
+      actor_id: auth.actor.id,
+      actor_name: auth.actor.full_name || auth.actor.username || 'مدير النظام',
+      actor_role: auth.actor.role,
+      action: 'update',
+      entity_type: 'ramadan_payment',
+      entity_id: entityKey,
+      summary: summaryText,
+      metadata,
+    })
+    .select('id, created_at')
+    .single();
+
+  if (logInsertErr || !insertedLog) {
+    return {
+      status: 500,
+      body: { error: `تعذّر حفظ دفعة صندوق شهر رمضان: ${logInsertErr?.message || 'خطأ غير معروف'}` },
+    };
+  }
+
+  const savedPayment: ServerRamadanPayment = {
+    id: String(insertedLog.id),
+    ...metadata,
+    createdAt: typeof insertedLog.created_at === 'string' ? insertedLog.created_at : nowIso,
+  };
+
+  return {
+    status: 200,
+    body: { payment: savedPayment },
   };
 }
 
