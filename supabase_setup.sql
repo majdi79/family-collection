@@ -1254,12 +1254,47 @@ CREATE POLICY "fund_attachments_delete_admin_supervisor"
   );
 
 -- ============================================================================
--- 5b. RAMADAN COLLECTION FUND PAYMENTS (10 BHD per subscriber per Ramadan year)
+-- 5b. RAMADAN COLLECTION FUND (10 BHD monthly default + per-subscriber settings)
 -- ============================================================================
+CREATE TABLE IF NOT EXISTS public.ramadan_member_settings (
+  member_id UUID PRIMARY KEY REFERENCES public.family_members(id) ON DELETE CASCADE,
+  is_enrolled BOOLEAN NOT NULL DEFAULT true,
+  monthly_amount NUMERIC(12, 3) NOT NULL DEFAULT 10
+    CHECK (monthly_amount >= 0 AND monthly_amount <= 1000000),
+  updated_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE public.ramadan_member_settings ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "ramadan_settings_select_approved" ON public.ramadan_member_settings;
+CREATE POLICY "ramadan_settings_select_approved"
+  ON public.ramadan_member_settings FOR SELECT
+  TO authenticated
+  USING (
+    public.has_any_role(ARRAY['admin', 'supervisor', 'viewer'])
+    OR (
+      public.has_any_role(ARRAY['member'])
+      AND EXISTS (
+        SELECT 1
+        FROM public.profiles p
+        WHERE p.id = auth.uid()
+          AND p.linked_member_id = ramadan_member_settings.member_id
+      )
+    )
+  );
+
+DROP POLICY IF EXISTS "ramadan_settings_write_admin_supervisor" ON public.ramadan_member_settings;
+CREATE POLICY "ramadan_settings_write_admin_supervisor"
+  ON public.ramadan_member_settings FOR ALL
+  TO authenticated
+  USING (public.has_any_role(ARRAY['admin', 'supervisor']))
+  WITH CHECK (public.has_any_role(ARRAY['admin', 'supervisor']));
+
 CREATE TABLE IF NOT EXISTS public.ramadan_payments (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   member_id UUID NOT NULL REFERENCES public.family_members(id) ON DELETE CASCADE,
-  ramadan_year INTEGER NOT NULL CHECK (ramadan_year BETWEEN 2020 AND 2099),
+  month_key TEXT NOT NULL CHECK (month_key ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'),
   expected_amount NUMERIC(12, 3) NOT NULL DEFAULT 10
     CHECK (expected_amount >= 0 AND expected_amount <= 1000000),
   paid_amount NUMERIC(12, 3) NOT NULL DEFAULT 0
@@ -1274,7 +1309,7 @@ CREATE TABLE IF NOT EXISTS public.ramadan_payments (
   updated_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  CONSTRAINT ramadan_payments_member_year_unique UNIQUE (member_id, ramadan_year)
+  CONSTRAINT ramadan_payments_member_month_unique UNIQUE (member_id, month_key)
 );
 
 ALTER TABLE public.ramadan_payments ENABLE ROW LEVEL SECURITY;
@@ -1315,6 +1350,7 @@ BEGIN
     'fund_settings',
     'family_members',
     'monthly_payments',
+    'ramadan_member_settings',
     'ramadan_payments',
     'payment_attachments',
     'profiles',

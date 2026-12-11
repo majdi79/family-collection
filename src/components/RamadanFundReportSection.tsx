@@ -3,21 +3,22 @@ import { Check, Copy, FileSpreadsheet, MessageCircle, Moon, Printer } from 'luci
 import { UserFund } from '../types';
 import {
   formatAmount,
-  formatRamadanYearArabic,
-  formatShortDateArabic,
-  getStatusLabelArabic,
+  formatMonthArabic,
   RAMADAN_DEFAULT_AMOUNT,
   RAMADAN_FUND_NAME,
-  ResolvedRamadanEntry,
 } from '../utils/format';
+import { RamadanMemberPeriodSummary, RamadanMonthSummaryRow } from '../utils/whatsapp';
 import type { AdminWhatsAppContact } from '../supabase';
 import { ContactManagementButtons } from './ContactManagementButtons';
 import { ManagementRoleBadge, ManagementRoleKey } from './ManagementEnrollmentBanner';
 
 interface RamadanFundReportSectionProps {
   fund: UserFund;
-  ramadanYear: number;
-  entries: ResolvedRamadanEntry[];
+  fromMonth: string;
+  toMonth: string;
+  rangeMonths: string[];
+  monthSummaries: RamadanMonthSummaryRow[];
+  memberSummaries: RamadanMemberPeriodSummary[];
   includePaidList: boolean;
   includeUnpaidList: boolean;
   onChangeIncludePaidList: (val: boolean) => void;
@@ -37,8 +38,11 @@ interface RamadanFundReportSectionProps {
 
 export const RamadanFundReportSection: React.FC<RamadanFundReportSectionProps> = ({
   fund,
-  ramadanYear,
-  entries,
+  fromMonth,
+  toMonth,
+  rangeMonths,
+  monthSummaries,
+  memberSummaries,
   includePaidList,
   includeUnpaidList,
   onChangeIncludePaidList,
@@ -55,18 +59,20 @@ export const RamadanFundReportSection: React.FC<RamadanFundReportSectionProps> =
   onCopy,
   onExportExcel,
 }) => {
-  const totalExpected = entries.reduce((s, e) => s + e.expectedAmount, 0);
-  const totalPaid = entries.reduce((s, e) => s + e.paidAmount, 0);
-  const totalRemaining = entries.reduce((s, e) => s + e.remainingAmount, 0);
+  const isSingleMonth = fromMonth === toMonth;
+  const totalExpected = memberSummaries.reduce((s, r) => s + r.expectedTotal, 0);
+  const totalPaid = memberSummaries.reduce((s, r) => s + r.paidTotal, 0);
+  const totalRemaining = memberSummaries.reduce((s, r) => s + r.remainingTotal, 0);
   const rate =
     totalExpected > 0 ? Math.min(100, Math.round((totalPaid / totalExpected) * 100)) : 0;
-  const paidCount = entries.filter((e) => e.status === 'paid').length;
-  const partialCount = entries.filter((e) => e.status === 'partial').length;
-  const unpaidCount = entries.filter((e) => e.status === 'unpaid').length;
+  const fullyPaidCount = memberSummaries.filter(
+    (r) => r.remainingTotal <= 0 && r.expectedTotal > 0
+  ).length;
+  const pendingCount = memberSummaries.filter((r) => r.remainingTotal > 0).length;
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-      {/* Left 7 cols: Print-Ready Ramadan Fund Report */}
+      {/* Left 7 cols: Print-Ready Ramadan Monthly / Period Report */}
       <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl overflow-hidden print-container">
         <div className="px-5 py-4 border-b border-slate-200">
           <div className="flex flex-wrap items-center gap-2">
@@ -76,11 +82,15 @@ export const RamadanFundReportSection: React.FC<RamadanFundReportSectionProps> =
             </h3>
           </div>
           <p className="text-xs text-slate-500 mt-0.5">
-            {formatRamadanYearArabic(ramadanYear)} · المبلغ المقرر:{' '}
+            {isSingleMonth
+              ? `شهر ${formatMonthArabic(fromMonth)}`
+              : `الفترة من ${formatMonthArabic(fromMonth)} إلى ${formatMonthArabic(toMonth)}`}
+            {` · ${rangeMonths.length} ${rangeMonths.length === 1 ? 'شهر' : 'أشهر'}`}
+            {` · ${memberSummaries.length} مشترك · الافتراضي `}
             <span className="font-mono font-semibold text-slate-700" dir="ltr">
               {formatAmount(RAMADAN_DEFAULT_AMOUNT, fund.currency)}
-            </span>{' '}
-            لكل مشترك · {entries.length} مشترك
+            </span>
+            {' شهرياً'}
           </p>
         </div>
 
@@ -120,20 +130,65 @@ export const RamadanFundReportSection: React.FC<RamadanFundReportSectionProps> =
         {/* Compliance Breakdown Strip */}
         <div className="px-5 py-2.5 bg-amber-50/60 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-700">
           <span>
-            مدفوع بالكامل: <strong className="font-mono text-emerald-700">{paidCount}</strong>
+            مسددون بالكامل: <strong className="font-mono text-emerald-700">{fullyPaidCount}</strong>
           </span>
           <span>
-            دفع جزئي: <strong className="font-mono text-amber-700">{partialCount}</strong>
+            متبقي عليهم: <strong className="font-mono text-red-700">{pendingCount}</strong>
           </span>
           <span>
-            لم يدفع بعد: <strong className="font-mono text-red-700">{unpaidCount}</strong>
+            إجمالي المشتركين: <strong className="font-mono text-slate-900">{memberSummaries.length}</strong>
           </span>
         </div>
 
-        {/* Subscribers Table */}
-        {entries.length === 0 ? (
+        {/* Multi-Month Cumulative Breakdown Table */}
+        {!isSingleMonth && monthSummaries.length > 1 && (
+          <div className="border-b border-slate-200">
+            <div className="px-5 py-2.5 bg-slate-50/80 border-b border-slate-100 text-xs font-bold text-slate-700">
+              ملخص التحصيل الشهري والتراكمي
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs sm:text-sm">
+                <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500">
+                  <tr>
+                    <th className="text-right font-medium px-5 py-2.5">الشهر</th>
+                    <th className="text-center font-medium px-3 py-2.5">المسددون</th>
+                    <th className="text-left font-medium px-3 py-2.5">المحصّل</th>
+                    <th className="text-left font-medium px-5 py-2.5">التراكمي</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {monthSummaries.map((m) => (
+                    <tr key={m.monthKey}>
+                      <td className="px-5 py-2.5 font-medium text-slate-900">
+                        {formatMonthArabic(m.monthKey)}
+                      </td>
+                      <td className="px-3 py-2.5 text-center font-mono text-slate-600">
+                        {m.paidCount}/{m.subscribersCount}
+                      </td>
+                      <td
+                        className="px-3 py-2.5 text-left font-mono font-semibold text-emerald-700"
+                        dir="ltr"
+                      >
+                        {formatAmount(m.paidTotal, fund.currency)}
+                      </td>
+                      <td
+                        className="px-5 py-2.5 text-left font-mono font-bold text-amber-800"
+                        dir="ltr"
+                      >
+                        {formatAmount(m.cumulativePaid, fund.currency)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* Per-Subscriber Table */}
+        {memberSummaries.length === 0 ? (
           <div className="p-8 text-center text-sm text-slate-500">
-            لا توجد بيانات مطابقة للتصفية المحددة في {formatRamadanYearArabic(ramadanYear)}.
+            لا توجد بيانات لمشتركي {RAMADAN_FUND_NAME} خلال الفترة المحددة.
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -141,63 +196,48 @@ export const RamadanFundReportSection: React.FC<RamadanFundReportSectionProps> =
               <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500">
                 <tr>
                   <th className="text-right font-medium px-5 py-3">المشترك</th>
-                  <th className="text-left font-medium px-3 py-3">المقرر</th>
+                  <th className="text-left font-medium px-3 py-3">المطلوب</th>
                   <th className="text-left font-medium px-3 py-3">المدفوع</th>
-                  <th className="text-left font-medium px-3 py-3">المتبقي</th>
-                  <th className="text-right font-medium px-5 py-3">الحالة</th>
+                  <th className="text-left font-medium px-5 py-3">المتبقي</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {entries.map((entry) => (
-                  <tr key={entry.member.id}>
+                {memberSummaries.map((row) => (
+                  <tr key={row.member.id}>
                     <td className="px-5 py-3">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-semibold text-slate-900">{entry.member.name}</span>
-                        <ManagementRoleBadge role={memberRoleMap[entry.member.id]} />
+                        <span className="font-semibold text-slate-900">{row.member.name}</span>
+                        <ManagementRoleBadge role={memberRoleMap[row.member.id]} />
                       </div>
-                      {(entry.paidDate || entry.note) && (
-                        <div className="text-xs text-slate-500 mt-0.5">
-                          {[
-                            entry.paidDate ? formatShortDateArabic(entry.paidDate) : '',
-                            entry.note,
-                          ]
-                            .filter(Boolean)
-                            .join(' · ')}
-                        </div>
-                      )}
+                      <div className="text-xs text-slate-500 mt-0.5">
+                        الشهري:{' '}
+                        <span className="font-mono" dir="ltr">
+                          {formatAmount(row.configuredMonthlyAmount, fund.currency)}
+                        </span>
+                        {` · التزام: ${row.paidMonthsCount} من ${row.monthsCount} ${
+                          row.monthsCount === 1 ? 'شهر' : 'أشهر'
+                        }`}
+                      </div>
                     </td>
                     <td
                       className="px-3 py-3 text-left font-mono tabular-nums text-slate-600"
                       dir="ltr"
                     >
-                      {formatAmount(entry.expectedAmount, fund.currency)}
+                      {formatAmount(row.expectedTotal, fund.currency)}
                     </td>
                     <td
                       className="px-3 py-3 text-left font-mono tabular-nums font-semibold text-emerald-700"
                       dir="ltr"
                     >
-                      {formatAmount(entry.paidAmount, fund.currency)}
+                      {formatAmount(row.paidTotal, fund.currency)}
                     </td>
                     <td
-                      className={`px-3 py-3 text-left font-mono tabular-nums font-semibold ${
-                        entry.remainingAmount > 0 ? 'text-red-700' : 'text-slate-400'
+                      className={`px-5 py-3 text-left font-mono tabular-nums font-semibold ${
+                        row.remainingTotal > 0 ? 'text-red-700' : 'text-slate-400'
                       }`}
                       dir="ltr"
                     >
-                      {formatAmount(entry.remainingAmount, fund.currency)}
-                    </td>
-                    <td className="px-5 py-3 text-right">
-                      <span
-                        className={`text-xs font-semibold ${
-                          entry.status === 'paid'
-                            ? 'text-emerald-700'
-                            : entry.status === 'partial'
-                              ? 'text-amber-700'
-                              : 'text-red-700'
-                        }`}
-                      >
-                        {getStatusLabelArabic(entry.status)}
-                      </span>
+                      {formatAmount(row.remainingTotal, fund.currency)}
                     </td>
                   </tr>
                 ))}
@@ -216,7 +256,7 @@ export const RamadanFundReportSection: React.FC<RamadanFundReportSectionProps> =
                 مشاركة تقرير {RAMADAN_FUND_NAME} عبر واتساب
               </h3>
               <p className="text-xs text-slate-500 mt-1">
-                معاينة جاهزة للإرسال إلى مجموعة العائلة بملخص التحصيل والمسددين والمتبقي عليهم.
+                معاينة جاهزة للإرسال إلى مجموعة العائلة بملخص التحصيل الشهري أو التراكمي.
               </p>
             </div>
 
@@ -307,7 +347,7 @@ export const RamadanFundReportSection: React.FC<RamadanFundReportSectionProps> =
               <span>
                 {exportingExcel
                   ? 'جارٍ تجهيز ملف Excel...'
-                  : `تصدير تقرير رمضان ${ramadanYear} إلى Excel (.xls)`}
+                  : 'تصدير تقرير صندوق رمضان إلى Excel (.xls)'}
               </span>
             </button>
           )}
@@ -328,6 +368,8 @@ export const RamadanFundReportSection: React.FC<RamadanFundReportSectionProps> =
                   adminContact={adminContact}
                   fundName={fund.fundName}
                   senderName={senderName}
+                  fromMonth={fromMonth}
+                  toMonth={toMonth}
                   variant="stacked"
                   emptyMessage="أرقام التواصل عبر واتساب لمدير النظام أو مشرف الصندوق غير متوفرة حالياً."
                 />

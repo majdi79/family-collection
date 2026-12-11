@@ -98,10 +98,18 @@ export interface MonthlyPayment {
   updatedAt?: string;
 }
 
+export interface RamadanMemberSetting {
+  memberId: string;
+  isEnrolled: boolean;
+  monthlyAmount: number;
+  updatedBy?: string | null;
+  updatedAt?: string;
+}
+
 export interface RamadanPayment {
   id: string;
   memberId: string;
-  ramadanYear: number;
+  monthKey: string; // YYYY-MM
   expectedAmount: number;
   paidAmount: number;
   status: PaymentStatus;

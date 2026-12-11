@@ -72,7 +72,7 @@ import {
   fetchAdminWhatsAppContact,
   fetchAllFundData,
   fetchManagementSubscribers,
-  fetchRamadanPayments,
+  fetchRamadanFundData,
   fetchUserProfile,
   getMfaAssuranceLevel,
   isSupabaseConfigured,
@@ -81,6 +81,7 @@ import {
   mapAuthErrorToArabic,
   recordReminderSent,
   saveMonthlyPayment,
+  saveRamadanMemberSettings,
   saveRamadanPayment,
   saveRememberedUsername,
   signOutUser,
@@ -102,6 +103,7 @@ import {
   FIXED_CURRENCY_LABEL,
   MonthlyPayment,
   PaymentAttachment,
+  RamadanMemberSetting,
   RamadanPayment,
   UserFund,
   UserProfile,
@@ -109,7 +111,6 @@ import {
 import {
   checkStrongPassword,
   getCurrentMonthKey,
-  getCurrentRamadanYear,
   getTodayIsoDate,
   isMemberApplicableForMonth,
   resolveMemberMonthEntry,
@@ -183,6 +184,7 @@ export default function App() {
   const [members, setMembers] = useState<FamilyMember[]>([]);
   const [payments, setPayments] = useState<MonthlyPayment[]>([]);
   const [ramadanPayments, setRamadanPayments] = useState<RamadanPayment[]>([]);
+  const [ramadanSettings, setRamadanSettings] = useState<RamadanMemberSetting[]>([]);
   const [attachments, setAttachments] = useState<PaymentAttachment[]>([]);
   const [activityLogs, setActivityLogs] = useState<ActivityLogEntry[]>([]);
   const [adminContact, setAdminContact] = useState<AdminWhatsAppContact | null>(null);
@@ -191,7 +193,6 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('ledger');
   const [selectedMonth, setSelectedMonth] = useState<string>(getCurrentMonthKey());
-  const [selectedRamadanYear, setSelectedRamadanYear] = useState<number>(getCurrentRamadanYear());
   const [requestedReportMode, setRequestedReportMode] = useState<
     'bereavement' | 'ramadan' | undefined
   >(undefined);
@@ -257,6 +258,7 @@ export default function App() {
         setMembers([]);
         setPayments([]);
         setRamadanPayments([]);
+        setRamadanSettings([]);
         setAttachments([]);
         setActivityLogs([]);
         setAdminContact(null);
@@ -342,6 +344,7 @@ export default function App() {
           setMembers([]);
           setPayments([]);
           setRamadanPayments([]);
+          setRamadanSettings([]);
           setAttachments([]);
           setActivityLogs([]);
           setDbState('connected');
@@ -355,6 +358,7 @@ export default function App() {
           setMembers([]);
           setPayments([]);
           setRamadanPayments([]);
+          setRamadanSettings([]);
           setAttachments([]);
           setActivityLogs([]);
           setDbState('connected');
@@ -364,12 +368,15 @@ export default function App() {
 
         const displayName = extractDisplayUsername(authUser, userProfile);
         const rolePerms = getRolePermissions(userProfile.role);
-        const [data, ramadanList, contact, mgmtSubs] = await Promise.all([
+        const [data, ramadanData, contact, mgmtSubs] = await Promise.all([
           fetchAllFundData(displayName, {
             isPersonalScopeOnly: rolePerms.isPersonalScopeOnly,
             linkedMemberId: userProfile.linkedMemberId ?? null,
           }),
-          fetchRamadanPayments().catch(() => [] as RamadanPayment[]),
+          fetchRamadanFundData().catch(() => ({
+            payments: [] as RamadanPayment[],
+            memberSettings: [] as RamadanMemberSetting[],
+          })),
           fetchAdminWhatsAppContact(),
           rolePerms.isPersonalScopeOnly
             ? Promise.resolve<ManagementSubscriber[]>([])
@@ -378,7 +385,8 @@ export default function App() {
         setFund(data.fund);
         setMembers(data.members);
         setPayments(data.payments);
-        setRamadanPayments(ramadanList);
+        setRamadanPayments(ramadanData.payments);
+        setRamadanSettings(ramadanData.memberSettings);
         setAttachments(data.attachments);
         setActivityLogs(data.activityLogs);
         setAdminContact(contact);
@@ -524,6 +532,12 @@ export default function App() {
     if (!linkedMemberId) return [];
     return ramadanPayments.filter((p) => p.memberId === linkedMemberId);
   }, [permissions.isPersonalScopeOnly, linkedMemberId, ramadanPayments]);
+
+  const scopedRamadanSettings = useMemo(() => {
+    if (!permissions.isPersonalScopeOnly) return ramadanSettings;
+    if (!linkedMemberId) return [];
+    return ramadanSettings.filter((s) => s.memberId === linkedMemberId);
+  }, [permissions.isPersonalScopeOnly, linkedMemberId, ramadanSettings]);
 
   const scopedAttachments = useMemo(() => {
     if (!permissions.isPersonalScopeOnly) return attachments;
@@ -1063,29 +1077,45 @@ export default function App() {
     }
     await saveRamadanPayment({
       memberId: entry.member.id,
-      ramadanYear: entry.ramadanYear,
+      monthKey: entry.monthKey,
       expectedAmount: entry.expectedAmount,
       paidAmount: entry.expectedAmount,
       paidDate: getTodayIsoDate(),
       note: entry.note,
     });
-    showToast(`تم تسجيل مساهمة ${entry.member.name} لصندوق شهر رمضان بالكامل.`);
+    showToast(`تم تسجيل اشتراك ${entry.member.name} في صندوق شهر رمضان بالكامل.`);
     await loadWorkspaceData(user, false);
   };
 
   const handleSaveRamadanPayment = async (data: {
     memberId: string;
-    ramadanYear: number;
+    monthKey: string;
     expectedAmount: number;
     paidAmount: number;
     paidDate: string;
     note: string;
+    updateMemberDefaultAmount?: boolean;
   }) => {
     if (!permissions.canRecordPayments) {
       throw new Error('صلاحيتك للعرض فقط ولا تسمح بتسجيل الدفعات.');
     }
     await saveRamadanPayment(data);
-    showToast('تم حفظ دفعة صندوق شهر رمضان بنجاح.');
+    showToast(
+      data.updateMemberDefaultAmount
+        ? 'تم حفظ الدفعة وتحديث المبلغ الشهري المقرر للمشترك في صندوق رمضان.'
+        : 'تم حفظ دفعة صندوق شهر رمضان بنجاح.'
+    );
+    await loadWorkspaceData(user, false);
+  };
+
+  const handleSaveRamadanSettings = async (
+    settings: { memberId: string; isEnrolled: boolean; monthlyAmount: number }[]
+  ) => {
+    if (!permissions.canRecordPayments) {
+      throw new Error('صلاحيتك للعرض فقط ولا تسمح بتعديل مشتركي صندوق رمضان.');
+    }
+    await saveRamadanMemberSettings(settings);
+    showToast('تم حفظ قائمة مشتركي صندوق شهر رمضان والمبالغ الشهرية بنجاح.');
     await loadWorkspaceData(user, false);
   };
 
@@ -1424,16 +1454,18 @@ export default function App() {
                 fund={activeFund}
                 members={scopedMembers}
                 ramadanPayments={scopedRamadanPayments}
-                selectedYear={selectedRamadanYear}
+                ramadanSettings={scopedRamadanSettings}
+                selectedMonth={selectedMonth}
                 loading={dataLoading}
                 canRecordPayments={permissions.canRecordPayments}
                 canSendReminders={permissions.canSendReminders}
                 canExportExcel={permissions.canExportExcel}
                 isPersonalScopeOnly={permissions.isPersonalScopeOnly}
                 memberRoleMap={memberRoleMap}
-                onChangeYear={setSelectedRamadanYear}
+                onChangeMonth={setSelectedMonth}
                 onQuickMarkPaid={handleQuickMarkRamadanPaid}
                 onSaveRamadanPayment={handleSaveRamadanPayment}
+                onSaveRamadanSettings={handleSaveRamadanSettings}
                 onOpenRamadanReport={
                   permissions.canViewGroupReports
                     ? () => {
@@ -1493,9 +1525,9 @@ export default function App() {
                 members={scopedMembers}
                 payments={scopedPayments}
                 ramadanPayments={scopedRamadanPayments}
+                ramadanSettings={scopedRamadanSettings}
                 activityLogs={scopedActivityLogs}
                 selectedMonth={selectedMonth}
-                selectedRamadanYear={selectedRamadanYear}
                 canExportExcel={permissions.canExportExcel}
                 canViewGroupReports={permissions.canViewGroupReports}
                 canSendWhatsAppReports={permissions.canSendReminders}

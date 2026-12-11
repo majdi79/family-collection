@@ -4,6 +4,7 @@ import {
   ActivityLogEntry,
   FamilyMember,
   MonthlyPayment,
+  RamadanMemberSetting,
   RamadanPayment,
   UserFund,
   UserRole,
@@ -14,14 +15,12 @@ import {
   BEREAVEMENT_MONTHLY_DEDUCTION,
   formatAmount,
   formatMonthArabic,
-  formatRamadanYearArabic,
   formatShortDateArabic,
   getCurrentMonthKey,
-  getCurrentRamadanYear,
   getMonthsBetween,
   getStatusLabelArabic,
   isMemberApplicableForMonth,
-  isMemberApplicableForRamadanYear,
+  isMemberApplicableForRamadanMonth,
   RAMADAN_DEFAULT_AMOUNT,
   RAMADAN_FUND_NAME,
   resolveMemberMonthEntry,
@@ -39,6 +38,8 @@ import {
   DetailedMonthSummary,
   getWhatsAppUrl,
   GroupPeriodMemberSummary,
+  RamadanMemberPeriodSummary,
+  RamadanMonthSummaryRow,
 } from '../utils/whatsapp';
 import { ROLE_LABELS } from '../utils/permissions';
 import type { AdminWhatsAppContact, ManagementSubscriber } from '../supabase';
@@ -60,9 +61,9 @@ interface ReportsViewProps {
   members: FamilyMember[];
   payments: MonthlyPayment[];
   ramadanPayments?: RamadanPayment[];
+  ramadanSettings?: RamadanMemberSetting[];
   activityLogs: ActivityLogEntry[];
   selectedMonth: string;
-  selectedRamadanYear?: number;
   canExportExcel: boolean;
   canViewGroupReports?: boolean;
   canSendWhatsAppReports?: boolean;
@@ -98,9 +99,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   members,
   payments,
   ramadanPayments = [],
+  ramadanSettings = [],
   activityLogs,
   selectedMonth,
-  selectedRamadanYear,
   canExportExcel,
   canViewGroupReports = true,
   canSendWhatsAppReports = true,
@@ -120,7 +121,6 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 }) => {
   const personalOnly = isPersonalScopeOnly || !canViewGroupReports;
   const currentMonth = getCurrentMonthKey();
-  const currentRamadanYear = getCurrentRamadanYear();
   const [mode, setMode] = useState<ReportMode>(
     personalOnly ? 'individual' : initialReportMode || 'monthly'
   );
@@ -131,9 +131,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const [bereavementDeductionFilter, setBereavementDeductionFilter] =
     useState<BereavementDeductionFilter>('all');
   const [bereavementSearchQuery, setBereavementSearchQuery] = useState('');
-  const [ramadanYear, setRamadanYear] = useState<number>(
-    selectedRamadanYear || currentRamadanYear
-  );
+  const [ramadanPeriodType, setRamadanPeriodType] = useState<'monthly' | 'period'>('monthly');
   const [ramadanStatusFilter, setRamadanStatusFilter] = useState<DetailedStatusFilter>('all');
   const [ramadanSearchQuery, setRamadanSearchQuery] = useState('');
   const [myReportStyle, setMyReportStyle] = useState<'summary' | 'detailed'>('detailed');
@@ -151,12 +149,6 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const [includeUnpaidList, setIncludeUnpaidList] = useState(true);
   const [copied, setCopied] = useState(false);
   const [exportingExcel, setExportingExcel] = useState(false);
-
-  useEffect(() => {
-    if (selectedRamadanYear) {
-      setRamadanYear(selectedRamadanYear);
-    }
-  }, [selectedRamadanYear]);
 
   useEffect(() => {
     if (!personalOnly && initialReportMode) {
@@ -240,7 +232,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
   const isSingleMonthSelection =
     effectiveMode === 'monthly' ||
-    (effectiveMode === 'bereavement' && bereavementPeriodType === 'monthly');
+    (effectiveMode === 'bereavement' && bereavementPeriodType === 'monthly') ||
+    (effectiveMode === 'ramadan' && ramadanPeriodType === 'monthly');
   const effectiveFrom = isSingleMonthSelection ? singleMonth : fromMonth;
   const effectiveTo = isSingleMonthSelection ? singleMonth : toMonth;
   const rangeMonths = useMemo(
@@ -586,40 +579,100 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     return members.find((m) => m.id === bereavementMemberFilterId)?.name || 'مشترك محدد';
   }, [bereavementMemberFilterId, members]);
 
-  const ramadanYearOptions = useMemo(() => {
-    const years = new Set<number>();
-    for (let y = Math.min(2024, currentRamadanYear - 2); y <= currentRamadanYear + 3; y += 1) {
-      years.add(y);
-    }
-    years.add(ramadanYear);
+  const ramadanSettingByMember = useMemo(() => {
+    const map = new Map<string, RamadanMemberSetting>();
+    ramadanSettings.forEach((s) => map.set(s.memberId, s));
+    return map;
+  }, [ramadanSettings]);
+
+  const ramadanPaymentLookup = useMemo(() => {
+    const map = new Map<string, RamadanPayment>();
     ramadanPayments.forEach((p) => {
-      if (Number.isInteger(p.ramadanYear)) years.add(p.ramadanYear);
+      map.set(`${p.memberId}_${p.monthKey}`, p);
     });
-    return Array.from(years).sort((a, b) => b - a);
-  }, [currentRamadanYear, ramadanYear, ramadanPayments]);
+    return map;
+  }, [ramadanPayments]);
 
   const ramadanEntries = useMemo(() => {
     if (personalOnly) return [];
     const normalizedQuery = ramadanSearchQuery.trim().toLowerCase();
-    const paymentByMember = new Map<string, RamadanPayment>();
-    ramadanPayments.forEach((p) => {
-      if (p.ramadanYear === ramadanYear) {
-        paymentByMember.set(p.memberId, p);
+    const rows: ReturnType<typeof resolveMemberRamadanEntry>[] = [];
+    rangeMonths.forEach((mKey) => {
+      members.forEach((member) => {
+        const setting = ramadanSettingByMember.get(member.id);
+        const payment = ramadanPaymentLookup.get(`${member.id}_${mKey}`);
+        if (!isMemberApplicableForRamadanMonth(member, mKey, setting, payment)) return;
+        const entry = resolveMemberRamadanEntry(member, mKey, setting, payment);
+        if (ramadanStatusFilter !== 'all' && entry.status !== ramadanStatusFilter) return;
+        if (normalizedQuery) {
+          const haystack = `${member.name} ${member.relation} ${member.phone} ${entry.note} ${formatMonthArabic(mKey)} ${mKey}`.toLowerCase();
+          if (!haystack.includes(normalizedQuery)) return;
+        }
+        rows.push(entry);
+      });
+    });
+    return rows;
+  }, [
+    personalOnly,
+    ramadanSearchQuery,
+    rangeMonths,
+    members,
+    ramadanSettingByMember,
+    ramadanPaymentLookup,
+    ramadanStatusFilter,
+  ]);
+
+  const ramadanMonthSummaries: RamadanMonthSummaryRow[] = useMemo(() => {
+    if (personalOnly) return [];
+    const summaries: RamadanMonthSummaryRow[] = [];
+    let cumulativePaid = 0;
+    rangeMonths.forEach((mKey) => {
+      const mEntries = ramadanEntries.filter((e) => e.monthKey === mKey);
+      if (mEntries.length === 0) return;
+      const expectedTotal = mEntries.reduce((s, e) => s + e.expectedAmount, 0);
+      const paidTotal = mEntries.reduce((s, e) => s + e.paidAmount, 0);
+      const remainingTotal = mEntries.reduce((s, e) => s + e.remainingAmount, 0);
+      cumulativePaid = Math.round((cumulativePaid + paidTotal) * 1000) / 1000;
+      summaries.push({
+        monthKey: mKey,
+        subscribersCount: mEntries.length,
+        paidCount: mEntries.filter((e) => e.status === 'paid').length,
+        partialCount: mEntries.filter((e) => e.status === 'partial').length,
+        unpaidCount: mEntries.filter((e) => e.status === 'unpaid').length,
+        expectedTotal,
+        paidTotal,
+        remainingTotal,
+        cumulativePaid,
+      });
+    });
+    return summaries;
+  }, [personalOnly, rangeMonths, ramadanEntries]);
+
+  const ramadanMemberSummaries: RamadanMemberPeriodSummary[] = useMemo(() => {
+    if (personalOnly) return [];
+    const map = new Map<string, RamadanMemberPeriodSummary>();
+    ramadanEntries.forEach((entry) => {
+      const existing = map.get(entry.member.id);
+      if (existing) {
+        existing.monthsCount += 1;
+        if (entry.status === 'paid') existing.paidMonthsCount += 1;
+        existing.expectedTotal += entry.expectedAmount;
+        existing.paidTotal += entry.paidAmount;
+        existing.remainingTotal += entry.remainingAmount;
+      } else {
+        map.set(entry.member.id, {
+          member: entry.member,
+          configuredMonthlyAmount: entry.configuredMonthlyAmount,
+          monthsCount: 1,
+          paidMonthsCount: entry.status === 'paid' ? 1 : 0,
+          expectedTotal: entry.expectedAmount,
+          paidTotal: entry.paidAmount,
+          remainingTotal: entry.remainingAmount,
+        });
       }
     });
-
-    return members
-      .filter((m) => isMemberApplicableForRamadanYear(m, ramadanYear, paymentByMember.get(m.id)))
-      .map((m) => resolveMemberRamadanEntry(m, ramadanYear, paymentByMember.get(m.id)))
-      .filter((entry) => {
-        if (ramadanStatusFilter !== 'all' && entry.status !== ramadanStatusFilter) return false;
-        if (normalizedQuery) {
-          const haystack = `${entry.member.name} ${entry.member.relation} ${entry.member.phone} ${entry.note}`.toLowerCase();
-          if (!haystack.includes(normalizedQuery)) return false;
-        }
-        return true;
-      });
-  }, [personalOnly, ramadanSearchQuery, ramadanPayments, ramadanYear, members, ramadanStatusFilter]);
+    return Array.from(map.values());
+  }, [personalOnly, ramadanEntries]);
 
   const detailedMemberFilterLabel = useMemo(() => {
     if (personalOnly || isMyReportMode) return selectedMember?.name || '';
@@ -730,8 +783,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       if (personalOnly) return '';
       return buildRamadanReportMessage({
         mainFundName: fund.fundName,
-        ramadanYear,
-        entries: ramadanEntries,
+        fromMonth: effectiveFrom,
+        toMonth: effectiveTo,
+        monthSummaries: ramadanMonthSummaries,
+        memberSummaries: ramadanMemberSummaries,
         currency: fund.currency,
         includePaidList,
         includeUnpaidList,
@@ -807,8 +862,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     detailedMemberSummaries,
     bereavementMonthSummaries,
     bereavementMemberSummaries,
-    ramadanYear,
-    ramadanEntries,
+    ramadanMonthSummaries,
+    ramadanMemberSummaries,
     detailedStatusFilter,
     detailedMemberFilterLabel,
     includePaidList,
@@ -952,7 +1007,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             </div>
           )}
 
-          {!isSingleMonthSelection && effectiveMode !== 'ramadan' && (
+          {!isSingleMonthSelection && (
             <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
@@ -1088,71 +1143,47 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         )}
 
         {effectiveMode === 'ramadan' && !personalOnly && (
-          <div className="bg-amber-50/70 border border-amber-200 rounded-xl px-4 py-3 space-y-0.5">
-            <div className="text-xs sm:text-sm font-bold text-amber-950">
-              تقرير {RAMADAN_FUND_NAME} ({formatAmount(RAMADAN_DEFAULT_AMOUNT, fund.currency)} لجميع المشتركين)
+          <div className="bg-amber-50/70 border border-amber-200 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <div className="text-xs sm:text-sm font-bold text-amber-950">
+                تقارير {RAMADAN_FUND_NAME} ({formatAmount(RAMADAN_DEFAULT_AMOUNT, fund.currency)} شهرياً افتراضياً مع إمكانية تخصيص المبلغ)
+              </div>
+              <p className="text-[11px] text-amber-900/80">
+                يُظهر حالة تحصيل اشتراكات جمع شهر رمضان الشهرية أو التراكمية للمشتركين المحددين مع إمكانية الطباعة والمشاركة عبر واتساب والتصدير إلى Excel.
+              </p>
             </div>
-            <p className="text-[11px] text-amber-900/80">
-              يُظهر حالة تحصيل مساهمة شهر رمضان السنوية ({formatAmount(RAMADAN_DEFAULT_AMOUNT, fund.currency)} لكل مشترك) بشكل مستقل عن الاشتراك الشهري، مع إمكانية الطباعة والمشاركة عبر واتساب والتصدير إلى Excel.
-            </p>
+            <div className="inline-flex items-center gap-1 p-1 bg-white border border-amber-200 rounded-lg self-start shrink-0">
+              {(
+                [
+                  { id: 'monthly', label: 'تقرير شهري' },
+                  { id: 'period', label: 'فترة محددة / تراكمي' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setRamadanPeriodType(opt.id)}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                    ramadanPeriodType === opt.id
+                      ? 'bg-amber-700 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           </div>
         )}
 
         <div
           className={`grid grid-cols-1 gap-3 ${
-            isRenderingDetailedView || effectiveMode === 'bereavement'
+            isRenderingDetailedView || effectiveMode === 'bereavement' || effectiveMode === 'ramadan'
               ? 'sm:grid-cols-2 lg:grid-cols-4'
               : 'sm:grid-cols-3'
           }`}
         >
-          {effectiveMode === 'ramadan' && !personalOnly ? (
-            <>
-              <div>
-                <label className="block text-xs font-medium text-slate-500 mb-1">
-                  موسم شهر رمضان
-                </label>
-                <select
-                  value={ramadanYear}
-                  onChange={(e) => setRamadanYear(Number(e.target.value))}
-                  className="w-full h-11 px-3 rounded-lg border border-slate-300 text-sm text-slate-900 bg-white"
-                >
-                  {ramadanYearOptions.map((y) => (
-                    <option key={y} value={y}>
-                      {formatRamadanYearArabic(y)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-500 mb-1">حالة السداد</label>
-                <select
-                  value={ramadanStatusFilter}
-                  onChange={(e) => setRamadanStatusFilter(e.target.value as DetailedStatusFilter)}
-                  className="w-full h-11 px-3 rounded-lg border border-slate-300 text-sm text-slate-900 bg-white"
-                >
-                  <option value="all">جميع الحالات</option>
-                  <option value="paid">مدفوع</option>
-                  <option value="partial">جزئي</option>
-                  <option value="unpaid">لم يدفع</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-500 mb-1">
-                  بحث بالاسم أو الملاحظة
-                </label>
-                <div className="relative">
-                  <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="search"
-                    value={ramadanSearchQuery}
-                    onChange={(e) => setRamadanSearchQuery(e.target.value)}
-                    placeholder="ابحث باسم المشترك..."
-                    className="w-full h-11 pr-10 pl-3 rounded-lg border border-slate-300 text-sm text-slate-900 placeholder:text-slate-400"
-                  />
-                </div>
-              </div>
-            </>
-          ) : isSingleMonthSelection ? (
+          {isSingleMonthSelection ? (
             <div>
               <label className="block text-xs font-medium text-slate-500 mb-1">الشهر المطلوب</label>
               <input
@@ -1190,6 +1221,39 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   dir="ltr"
                   className="w-full h-11 px-3 rounded-lg border border-slate-300 text-sm font-mono tabular-nums"
                 />
+              </div>
+            </>
+          )}
+
+          {effectiveMode === 'ramadan' && !personalOnly && (
+            <>
+              <div>
+                <label className="block text-xs font-medium text-slate-500 mb-1">حالة السداد</label>
+                <select
+                  value={ramadanStatusFilter}
+                  onChange={(e) => setRamadanStatusFilter(e.target.value as DetailedStatusFilter)}
+                  className="w-full h-11 px-3 rounded-lg border border-slate-300 text-sm text-slate-900 bg-white"
+                >
+                  <option value="all">جميع الحالات</option>
+                  <option value="paid">مدفوع</option>
+                  <option value="partial">جزئي</option>
+                  <option value="unpaid">لم يدفع</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-500 mb-1">
+                  بحث بالاسم أو الملاحظة
+                </label>
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="search"
+                    value={ramadanSearchQuery}
+                    onChange={(e) => setRamadanSearchQuery(e.target.value)}
+                    placeholder="ابحث باسم المشترك..."
+                    className="w-full h-11 pr-10 pl-3 rounded-lg border border-slate-300 text-sm text-slate-900 placeholder:text-slate-400"
+                  />
+                </div>
               </div>
             </>
           )}
@@ -1381,8 +1445,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       ) : effectiveMode === 'ramadan' && !personalOnly ? (
         <RamadanFundReportSection
           fund={fund}
-          ramadanYear={ramadanYear}
-          entries={ramadanEntries}
+          fromMonth={effectiveFrom}
+          toMonth={effectiveTo}
+          rangeMonths={rangeMonths}
+          monthSummaries={ramadanMonthSummaries}
+          memberSummaries={ramadanMemberSummaries}
           includePaidList={includePaidList}
           includeUnpaidList={includeUnpaidList}
           onChangeIncludePaidList={setIncludePaidList}
@@ -1405,7 +1472,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 fund,
                 members,
                 ramadanPayments,
-                ramadanYear,
+                ramadanSettings,
+                fromMonth: effectiveFrom,
+                toMonth: effectiveTo,
                 statusFilter: ramadanStatusFilter,
                 searchQuery: ramadanSearchQuery,
               });
