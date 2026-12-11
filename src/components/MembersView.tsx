@@ -163,7 +163,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
             />
           </div>
 
-          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto">
             {(
               [
                 { id: 'all', label: `الكل (${members.length})` },
@@ -331,7 +331,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       onClick={() => onOpenMemberStatement(member)}

@@ -1031,9 +1031,9 @@ export const RamadanFundView: React.FC<RamadanFundViewProps> = ({
                           type="button"
                           disabled={isBusy}
                           onClick={() => void handleQuickPay(entry)}
-                          className="flex-1 min-h-[40px] px-3 bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white text-xs font-semibold rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                          className="flex-1 min-w-[140px] min-h-[42px] px-3 bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white text-xs font-semibold rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
                         >
-                          <Check className="w-4 h-4" />
+                          <Check className="w-4 h-4 shrink-0" />
                           <span>
                             {isBusy
                               ? 'جارٍ التسجيل...'
@@ -1046,9 +1046,9 @@ export const RamadanFundView: React.FC<RamadanFundViewProps> = ({
                         <button
                           type="button"
                           onClick={() => openEditor(entry)}
-                          className="min-h-[40px] px-3 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-medium rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                          className="flex-1 min-w-[96px] min-h-[42px] px-3 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-medium rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
                         >
-                          <Edit3 className="w-3.5 h-3.5" />
+                          <Edit3 className="w-3.5 h-3.5 shrink-0" />
                           <span>تعديل</span>
                         </button>
                       )}
@@ -1058,9 +1058,9 @@ export const RamadanFundView: React.FC<RamadanFundViewProps> = ({
                           href={personalWaUrl}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="min-h-[40px] px-3 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-700 text-xs font-medium rounded-lg inline-flex items-center justify-center gap-1.5"
+                          className="min-w-[88px] min-h-[42px] px-3 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-700 text-xs font-medium rounded-lg inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
                         >
-                          <MessageCircle className="w-4 h-4" />
+                          <MessageCircle className="w-4 h-4 shrink-0" />
                           <span>تذكير</span>
                         </a>
                       )}
@@ -1330,7 +1330,7 @@ export const RamadanFundView: React.FC<RamadanFundViewProps> = ({
                 })}
               </div>
 
-              <div className="px-5 py-4 border-t border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0">
+              <div className="px-5 py-4 pb-safe border-t border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0">
                 <div className="text-xs text-slate-600">
                   المشتركون المختارون:{' '}
                   <strong className="text-slate-900 font-mono">{draftSummary.selectedCount}</strong>{' '}
@@ -1369,8 +1369,8 @@ export const RamadanFundView: React.FC<RamadanFundViewProps> = ({
           aria-modal="true"
           aria-labelledby="ramadan-payment-modal-title"
         >
-          <div className="w-full sm:max-w-md bg-white rounded-t-2xl sm:rounded-2xl border border-slate-200 shadow-xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
+          <div className="w-full sm:max-w-md bg-white rounded-t-2xl sm:rounded-2xl border border-slate-200 shadow-xl overflow-hidden flex flex-col max-h-[92vh]">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3 shrink-0">
               <div>
                 <h3
                   id="ramadan-payment-modal-title"
@@ -1392,7 +1392,7 @@ export const RamadanFundView: React.FC<RamadanFundViewProps> = ({
               </button>
             </div>
 
-            <form onSubmit={handleSaveEditor} className="p-5 space-y-4">
+            <form onSubmit={handleSaveEditor} className="p-5 pb-safe space-y-4 overflow-y-auto flex-1">
               {editError && (
                 <div className="bg-red-50 border border-red-200 text-red-800 text-xs rounded-xl p-3">
                   {editError}

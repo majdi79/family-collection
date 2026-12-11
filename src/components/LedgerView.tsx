@@ -610,69 +610,75 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2">
-                        {canRecordPayments && entry.status !== 'paid' && (
+                      <div className="space-y-2">
+                        <div className="flex items-center gap-2">
+                          {canRecordPayments && entry.status !== 'paid' && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleQuickPay(entry)}
+                              className="flex-1 min-h-[44px] px-3 bg-teal-700 active:bg-teal-800 disabled:opacity-50 text-white text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                            >
+                              <Check className="w-4 h-4 shrink-0" />
+                              <span>{isBusy ? 'جارٍ الحفظ...' : 'تأكيد الدفع'}</span>
+                            </button>
+                          )}
+
                           <button
                             type="button"
-                            disabled={isBusy}
-                            onClick={() => handleQuickPay(entry)}
-                            className="flex-1 min-h-[44px] px-3 bg-teal-700 active:bg-teal-800 disabled:opacity-50 text-white text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                            onClick={() => onOpenPaymentModal(entry)}
+                            className={`${
+                              !canRecordPayments || entry.status === 'paid' ? 'flex-1' : 'min-w-[96px]'
+                            } min-h-[44px] px-3.5 bg-slate-100 active:bg-slate-200 text-slate-800 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap`}
                           >
-                            <Check className="w-4 h-4" />
-                            <span>{isBusy ? 'جارٍ الحفظ...' : 'تأكيد الدفع'}</span>
+                            <Edit3 className="w-4 h-4 shrink-0" />
+                            <span>
+                              {canRecordPayments
+                                ? entry.status === 'paid'
+                                  ? 'تعديل الدفعة'
+                                  : 'جزئي'
+                                : 'التفاصيل والمرفقات'}
+                            </span>
                           </button>
-                        )}
+                        </div>
 
-                        <button
-                          type="button"
-                          onClick={() => onOpenPaymentModal(entry)}
-                          className={`${
-                            !canRecordPayments || entry.status === 'paid' ? 'flex-1' : ''
-                          } min-h-[44px] px-3.5 bg-slate-100 active:bg-slate-200 text-slate-800 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap`}
-                        >
-                          <Edit3 className="w-4 h-4" />
-                          <span>
-                            {canRecordPayments
-                              ? entry.status === 'paid'
-                                ? 'تعديل الدفعة'
-                                : 'جزئي'
-                              : 'التفاصيل والمرفقات'}
-                          </span>
-                        </button>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {canSendReminders && entry.remainingAmount > 0 && (
+                            <a
+                              href={waUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={() => void onLogReminder(entry)}
+                              className="flex-1 min-w-[92px] min-h-[40px] px-3 bg-emerald-50 active:bg-emerald-100 border border-emerald-200/70 text-emerald-800 text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                            >
+                              <MessageCircle className="w-4 h-4 shrink-0" />
+                              <span>تذكير</span>
+                            </a>
+                          )}
 
-                        {canSendReminders && entry.remainingAmount > 0 && (
-                          <a
-                            href={waUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            onClick={() => void onLogReminder(entry)}
-                            className="min-h-[44px] px-3.5 bg-emerald-50 active:bg-emerald-100 text-emerald-800 text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
-                          >
-                            <MessageCircle className="w-4 h-4" />
-                            <span>تذكير</span>
-                          </a>
-                        )}
-
-                        <button
-                          type="button"
-                          onClick={() => onOpenMemberStatement(entry.member)}
-                          aria-label="كشف حساب الفرد"
-                          className="min-h-[44px] min-w-[44px] bg-white border border-slate-200 text-slate-600 rounded-xl inline-flex items-center justify-center cursor-pointer"
-                        >
-                          <FileText className="w-4 h-4" />
-                        </button>
-
-                        {canManageMembers && onOpenEditMember && (
                           <button
                             type="button"
-                            onClick={() => onOpenEditMember(entry.member)}
-                            aria-label="تعديل بيانات الفرد والدور والمبلغ الشهري"
-                            title="تعديل بيانات الفرد والدور والمبلغ الشهري"
-                            className="min-h-[44px] min-w-[44px] bg-white border border-slate-200 text-slate-600 hover:text-teal-700 rounded-xl inline-flex items-center justify-center cursor-pointer"
+                            onClick={() => onOpenMemberStatement(entry.member)}
+                            aria-label="كشف حساب الفرد"
+                            className="flex-1 min-w-[92px] min-h-[40px] px-3 bg-white border border-slate-200 active:bg-slate-50 text-slate-700 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
                           >
-                            <UserCog className="w-4 h-4" />
+                            <FileText className="w-4 h-4 shrink-0 text-slate-500" />
+                            <span>كشف الحساب</span>
                           </button>
-                        )}
+
+                          {canManageMembers && onOpenEditMember && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenEditMember(entry.member)}
+                              aria-label="تعديل بيانات الفرد والدور والمبلغ الشهري"
+                              title="تعديل بيانات الفرد والدور والمبلغ الشهري"
+                              className="flex-1 min-w-[96px] min-h-[40px] px-3 bg-white border border-slate-200 active:bg-slate-50 text-slate-700 hover:text-teal-700 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                            >
+                              <UserCog className="w-4 h-4 shrink-0 text-teal-700" />
+                              <span>تعديل الفرد</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
                   );

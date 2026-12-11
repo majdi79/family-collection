@@ -1624,7 +1624,7 @@ export default function App() {
           </Suspense>
         </main>
 
-        <footer className="border-t border-slate-200 bg-white/80 mt-auto pb-20 lg:pb-0 print:pb-0 print:mt-6">
+        <footer className="border-t border-slate-200 bg-white/80 mt-auto pb-24 lg:pb-0 print:pb-0 print:mt-6">
           <div className="max-w-6xl mx-auto px-4 lg:px-8 py-3.5 text-xs text-slate-500 flex flex-wrap items-center justify-between gap-2">
             <span>{activeFund.fundName}</span>
             <span className="font-medium text-slate-600">
