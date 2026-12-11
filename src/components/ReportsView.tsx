@@ -67,6 +67,7 @@ interface ReportsViewProps {
   canExportExcel: boolean;
   canViewGroupReports?: boolean;
   canSendWhatsAppReports?: boolean;
+  canSendRamadanWhatsAppReports?: boolean;
   isPersonalScopeOnly?: boolean;
   linkedMemberId?: string | null;
   adminContact?: AdminWhatsAppContact | null;
@@ -105,6 +106,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   canExportExcel,
   canViewGroupReports = true,
   canSendWhatsAppReports = true,
+  canSendRamadanWhatsAppReports,
   isPersonalScopeOnly = false,
   linkedMemberId = null,
   adminContact = null,
@@ -1461,7 +1463,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           onChangeIncludePaidList={setIncludePaidList}
           onChangeIncludeUnpaidList={setIncludeUnpaidList}
           canExportExcel={canExportExcel}
-          canSendWhatsAppReports={canSendWhatsAppReports}
+          canSendWhatsAppReports={canSendRamadanWhatsAppReports ?? canSendWhatsAppReports}
           exportingExcel={exportingExcel}
           whatsappText={whatsappText}
           whatsappUrl={whatsappUrl}

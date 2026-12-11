@@ -35,7 +35,7 @@ import {
   isValidBahrainPhone,
   normalizeBahrainPhone,
 } from '../utils/format';
-import { ACCOUNT_STATUS_LABELS, ROLE_LABELS } from '../utils/permissions';
+import { ACCOUNT_STATUS_LABELS, formatRoleDisplayLabel, ROLE_LABELS } from '../utils/permissions';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -350,7 +350,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <span className="text-slate-600">مستوى الصلاحية</span>
               <span className="inline-flex items-center gap-1.5 font-semibold text-teal-800">
                 <Shield className="w-3.5 h-3.5" />
-                <span>{profile ? ROLE_LABELS[profile.role] : ROLE_LABELS.viewer}</span>
+                <span>
+                  {profile
+                    ? formatRoleDisplayLabel(profile.role, profile.supervisorScope)
+                    : ROLE_LABELS.viewer}
+                </span>
               </span>
             </div>
             <div className="flex items-center justify-between py-3 px-4">
@@ -466,7 +470,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {!canEditFundSettings && (
             <div className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-4 py-3">
-              صلاحيتك الحالية ({profile ? ROLE_LABELS[profile.role] : ROLE_LABELS.viewer}) لا تسمح
+              صلاحيتك الحالية (
+              {profile
+                ? formatRoleDisplayLabel(profile.role, profile.supervisorScope)
+                : ROLE_LABELS.viewer}
+              ) لا تسمح
               بتعديل اسم الصندوق أو قالب التذكير، ولكن يمكنك تحديث بياناتك الشخصية وتغيير كلمة
               مرورك وتفعيل المصادقة الثنائية.
             </div>

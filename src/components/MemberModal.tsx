@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { KeyRound, ShieldCheck, Trash2, X } from 'lucide-react';
 import { adminCreateUser, adminListUsers, adminUpdateUser } from '../supabase';
-import { FamilyMember, FIELD_LIMITS, UserProfile, UserRole } from '../types';
+import { FamilyMember, FIELD_LIMITS, SupervisorScope, UserProfile, UserRole } from '../types';
 import {
   BEREAVEMENT_FUND_NAME,
   checkStrongPassword,
@@ -13,7 +13,15 @@ import {
   normalizePhoneInput,
   sanitizePhoneForWhatsApp,
 } from '../utils/format';
-import { ALL_USER_ROLES, ROLE_DESCRIPTIONS, ROLE_LABELS } from '../utils/permissions';
+import {
+  ALL_SUPERVISOR_SCOPES,
+  ALL_USER_ROLES,
+  normalizeSupervisorScope,
+  ROLE_DESCRIPTIONS,
+  ROLE_LABELS,
+  SUPERVISOR_SCOPE_DESCRIPTIONS,
+  SUPERVISOR_SCOPE_LABELS,
+} from '../utils/permissions';
 import type { ManagementRoleKey } from './ManagementEnrollmentBanner';
 
 export interface MemberSavePayload {
@@ -72,6 +80,7 @@ export const MemberModal: React.FC<MemberModalProps> = ({
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
   const [loadingUsers, setLoadingUsers] = useState(false);
   const [selectedRole, setSelectedRole] = useState<'none' | UserRole>('none');
+  const [selectedSupervisorScope, setSelectedSupervisorScope] = useState<SupervisorScope>('both');
   const [accountLinkMode, setAccountLinkMode] = useState<'create' | 'existing'>('create');
   const [selectedExistingUserId, setSelectedExistingUserId] = useState('');
   const [newAccountPassword, setNewAccountPassword] = useState('');
@@ -103,6 +112,7 @@ export const MemberModal: React.FC<MemberModalProps> = ({
       setStartMonth(getCurrentMonthKey());
       setIsActive(true);
       setSelectedRole('none');
+      setSelectedSupervisorScope('both');
     }
   }, [isOpen, member]);
 
@@ -166,8 +176,10 @@ export const MemberModal: React.FC<MemberModalProps> = ({
     if (!isOpen || !canManageUsers) return;
     if (matchedUser) {
       setSelectedRole(matchedUser.role);
+      setSelectedSupervisorScope(normalizeSupervisorScope(matchedUser.supervisorScope));
     } else {
       setSelectedRole('none');
+      setSelectedSupervisorScope('both');
     }
   }, [isOpen, canManageUsers, matchedUser]);
 
@@ -249,15 +261,22 @@ export const MemberModal: React.FC<MemberModalProps> = ({
         isActive,
       });
 
-      // Synchronize user role & linked_member_id when admin modified role or linked/created an account
+      // Synchronize user role, supervisor scope & linked_member_id when admin modified role or linked/created an account
       if (canManageUsers) {
         if (matchedUser && selectedRole !== 'none') {
-          const needsRoleUpdate = matchedUser.role !== selectedRole;
+          const effectiveRole = roleSelectDisabled ? matchedUser.role : selectedRole;
+          const needsRoleUpdate = matchedUser.role !== effectiveRole;
+          const needsScopeUpdate =
+            effectiveRole === 'supervisor' &&
+            normalizeSupervisorScope(matchedUser.supervisorScope) !== selectedSupervisorScope;
           const needsLinkUpdate = matchedUser.linkedMemberId !== savedMember.id;
-          if ((needsRoleUpdate && !roleSelectDisabled) || needsLinkUpdate) {
+          if (needsRoleUpdate || needsScopeUpdate || needsLinkUpdate) {
             await adminUpdateUser({
               userId: matchedUser.id,
-              role: roleSelectDisabled ? matchedUser.role : selectedRole,
+              role: effectiveRole,
+              ...(effectiveRole === 'supervisor'
+                ? { supervisorScope: selectedSupervisorScope }
+                : {}),
               accountStatus: matchedUser.accountStatus,
               fullName: matchedUser.fullName || trimmedName,
               phone: matchedUser.phone,
@@ -266,9 +285,13 @@ export const MemberModal: React.FC<MemberModalProps> = ({
               monthlyAmount: parsedAmount,
             });
             if (onRoleOrAccountMutated) {
+              const scopeText =
+                effectiveRole === 'supervisor'
+                  ? ` (${SUPERVISOR_SCOPE_LABELS[selectedSupervisorScope]})`
+                  : '';
               await onRoleOrAccountMutated(
-                needsRoleUpdate
-                  ? `تم تحديث بيانات ${trimmedName} وتعيين دوره إلى «${ROLE_LABELS[selectedRole]}».`
+                needsRoleUpdate || needsScopeUpdate
+                  ? `تم تحديث بيانات ${trimmedName} وتعيين دوره إلى «${ROLE_LABELS[effectiveRole]}${scopeText}».`
                   : undefined
               );
             }
@@ -280,6 +303,9 @@ export const MemberModal: React.FC<MemberModalProps> = ({
               await adminUpdateUser({
                 userId: targetUser.id,
                 role: selectedRole,
+                ...(selectedRole === 'supervisor'
+                  ? { supervisorScope: selectedSupervisorScope }
+                  : {}),
                 accountStatus: targetUser.accountStatus,
                 fullName: targetUser.fullName || trimmedName,
                 phone: targetUser.phone,
@@ -288,8 +314,12 @@ export const MemberModal: React.FC<MemberModalProps> = ({
                 monthlyAmount: parsedAmount,
               });
               if (onRoleOrAccountMutated) {
+                const scopeText =
+                  selectedRole === 'supervisor'
+                    ? ` (${SUPERVISOR_SCOPE_LABELS[selectedSupervisorScope]})`
+                    : '';
                 await onRoleOrAccountMutated(
-                  `تم ربط ${trimmedName} بالحساب وتعيين دوره إلى «${ROLE_LABELS[selectedRole]}».`
+                  `تم ربط ${trimmedName} بالحساب وتعيين دوره إلى «${ROLE_LABELS[selectedRole]}${scopeText}».`
                 );
               }
             }
@@ -299,12 +329,19 @@ export const MemberModal: React.FC<MemberModalProps> = ({
               phone: bahrainPhone,
               password: newAccountPassword,
               role: selectedRole,
+              ...(selectedRole === 'supervisor'
+                ? { supervisorScope: selectedSupervisorScope }
+                : {}),
               linkedMemberId: savedMember.id,
               mustChangePassword: true,
             });
             if (onRoleOrAccountMutated) {
+              const scopeText =
+                selectedRole === 'supervisor'
+                  ? ` (${SUPERVISOR_SCOPE_LABELS[selectedSupervisorScope]})`
+                  : '';
               await onRoleOrAccountMutated(
-                `تم إنشاء حساب دخول لـ ${trimmedName} بدور «${ROLE_LABELS[selectedRole]}» وربطه بسجله.`
+                `تم إنشاء حساب دخول لـ ${trimmedName} بدور «${ROLE_LABELS[selectedRole]}${scopeText}» وربطه بسجله.`
               );
             }
           }
@@ -521,6 +558,35 @@ export const MemberModal: React.FC<MemberModalProps> = ({
                   <p className="text-[11px] text-teal-900/80 leading-relaxed">
                     {ROLE_DESCRIPTIONS[selectedRole]}
                   </p>
+                )}
+
+                {selectedRole === 'supervisor' && (
+                  <div className="bg-white border border-sky-200 rounded-lg p-3 space-y-1.5">
+                    <label
+                      htmlFor="member-supervisor-scope"
+                      className="block text-xs font-bold text-sky-950"
+                    >
+                      نطاق الإشراف المخصص للصندوق
+                    </label>
+                    <select
+                      id="member-supervisor-scope"
+                      value={selectedSupervisorScope}
+                      disabled={saving || loadingUsers}
+                      onChange={(e) =>
+                        setSelectedSupervisorScope(e.target.value as SupervisorScope)
+                      }
+                      className="w-full h-10 px-3 rounded-lg border border-sky-300 bg-sky-50/40 text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-600/20 focus:border-sky-700"
+                    >
+                      {ALL_SUPERVISOR_SCOPES.map((scope) => (
+                        <option key={scope} value={scope}>
+                          {SUPERVISOR_SCOPE_LABELS[scope]}
+                        </option>
+                      ))}
+                    </select>
+                    <p className="text-[11px] text-sky-900/80 leading-relaxed">
+                      {SUPERVISOR_SCOPE_DESCRIPTIONS[selectedSupervisorScope]}
+                    </p>
+                  </div>
                 )}
 
                 {matchedUser ? (

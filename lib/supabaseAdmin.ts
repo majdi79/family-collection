@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 
 export type ServerUserRole = 'admin' | 'supervisor' | 'member' | 'viewer';
+export type ServerSupervisorScope = 'monthly' | 'ramadan' | 'both';
 export type ServerAccountStatus =
   | 'pending'
   | 'approved'
@@ -16,6 +17,7 @@ export interface ServerProfile {
   full_name: string;
   phone: string;
   role: ServerUserRole;
+  supervisor_scope: ServerSupervisorScope;
   account_status: ServerAccountStatus;
   is_active: boolean;
   approved_by: string | null;
@@ -34,6 +36,7 @@ export interface ApiResult {
 }
 
 const VALID_ROLES: ServerUserRole[] = ['admin', 'supervisor', 'member', 'viewer'];
+const VALID_SUPERVISOR_SCOPES: ServerSupervisorScope[] = ['monthly', 'ramadan', 'both'];
 const VALID_ACCOUNT_STATUSES: ServerAccountStatus[] = [
   'pending',
   'approved',
@@ -137,6 +140,45 @@ function normalizeServerRole(raw: unknown): ServerUserRole {
     return val;
   }
   return 'viewer';
+}
+
+function normalizeServerSupervisorScope(raw: unknown): ServerSupervisorScope {
+  const val = String(raw || '').toLowerCase();
+  if (val === 'monthly' || val === 'ramadan' || val === 'both') {
+    return val;
+  }
+  return 'both';
+}
+
+function hasServerFundSupervision(
+  actor: Pick<ServerProfile, 'role' | 'supervisor_scope'>,
+  targetFund: 'monthly' | 'ramadan'
+): boolean {
+  if (actor.role === 'admin') return true;
+  if (actor.role !== 'supervisor') return false;
+  return actor.supervisor_scope === 'both' || actor.supervisor_scope === targetFund;
+}
+
+function supervisorScopeLabelAr(scope: ServerSupervisorScope): string {
+  if (scope === 'monthly') return 'صندوق الجمع الشهري فقط';
+  if (scope === 'ramadan') return 'صندوق الجمع لشهر رمضان فقط';
+  return 'الصندوقين معاً (الشهري ورمضان)';
+}
+
+async function trySyncProfileSupervisorScope(
+  adminClient: SupabaseClient,
+  userId: string,
+  scope: ServerSupervisorScope
+): Promise<void> {
+  try {
+    await adminClient
+      .from('profiles')
+      .update({ supervisor_scope: scope })
+      .eq('id', userId);
+  } catch {
+    // Gracefully ignore when profiles.supervisor_scope column is not migrated yet;
+    // auth.users.app_metadata.supervisor_scope remains the tamper-proof server store.
+  }
 }
 
 export function getSupabaseServerConfig(): {
@@ -1019,9 +1061,17 @@ export async function authenticateRequest(
     };
   }
 
+  const appMetaScope =
+    userData.user.app_metadata && typeof userData.user.app_metadata === 'object'
+      ? (userData.user.app_metadata as Record<string, unknown>).supervisor_scope
+      : undefined;
+
   const typedProfile: ServerProfile = {
-    ...(profile as Omit<ServerProfile, 'role'>),
+    ...(profile as Omit<ServerProfile, 'role' | 'supervisor_scope'>),
     role: normalizeServerRole((profile as Record<string, unknown>).role),
+    supervisor_scope: normalizeServerSupervisorScope(
+      appMetaScope ?? (profile as Record<string, unknown>).supervisor_scope
+    ),
   };
 
   // Immediate JWT revocation enforcement: reject access tokens issued before sessions_revoked_at
@@ -1290,6 +1340,15 @@ export async function handleEnrollManagementSubscribers(
 ): Promise<ApiResult> {
   const auth = await authenticateRequest(authHeader, ['admin', 'supervisor']);
   if ('failure' in auth) return auth.failure;
+  if (!hasServerFundSupervision(auth.actor, 'monthly')) {
+    return {
+      status: 403,
+      body: {
+        error:
+          'صلاحية الإشراف الخاصة بك مخصصة لصندوق الجمع لشهر رمضان فقط ولا تشمل تعديل سجلات صندوق الجمع الشهري.',
+      },
+    };
+  }
 
   const requestedIds = Array.isArray(body.profileIds)
     ? body.profileIds
@@ -1870,6 +1929,15 @@ export async function handleSaveRamadanPayment(
 ): Promise<ApiResult> {
   const auth = await authenticateRequest(authHeader, ['admin', 'supervisor']);
   if ('failure' in auth) return auth.failure;
+  if (!hasServerFundSupervision(auth.actor, 'ramadan')) {
+    return {
+      status: 403,
+      body: {
+        error:
+          'صلاحية الإشراف الخاصة بك مخصصة لصندوق الجمع الشهري فقط ولا تشمل تعديل صندوق الجمع لشهر رمضان.',
+      },
+    };
+  }
 
   // Mode 1: Bulk or single update of subscriber Ramadan enrollment & custom monthly amounts
   if (body.mode === 'save-settings') {
@@ -2384,13 +2452,22 @@ export async function handleListUsers(
   }
 
   const lastSignInMap = new Map<string, string | null>();
+  const supervisorScopeMap = new Map<string, ServerSupervisorScope>();
   for (const authUser of authUsersRes.data?.users ?? []) {
     lastSignInMap.set(authUser.id, authUser.last_sign_in_at ?? null);
+    const metaScope =
+      authUser.app_metadata && typeof authUser.app_metadata === 'object'
+        ? (authUser.app_metadata as Record<string, unknown>).supervisor_scope
+        : undefined;
+    supervisorScopeMap.set(authUser.id, normalizeServerSupervisorScope(metaScope));
   }
 
   const enriched = (profilesRes.data ?? []).map((row) => ({
     ...row,
     role: normalizeServerRole(row.role),
+    supervisor_scope:
+      supervisorScopeMap.get(String(row.id)) ??
+      normalizeServerSupervisorScope((row as Record<string, unknown>).supervisor_scope),
     last_sign_in_at: lastSignInMap.get(String(row.id)) ?? null,
   }));
 
@@ -2413,6 +2490,16 @@ export async function handleCreateUser(
     typeof body.role === 'string' && VALID_ROLES.includes(body.role as ServerUserRole)
       ? (body.role as ServerUserRole)
       : 'viewer';
+  if (
+    body.supervisorScope !== undefined &&
+    body.supervisorScope !== null &&
+    (typeof body.supervisorScope !== 'string' ||
+      !VALID_SUPERVISOR_SCOPES.includes(body.supervisorScope as ServerSupervisorScope))
+  ) {
+    return { status: 400, body: { error: 'نطاق الإشراف المحدد غير صالح.' } };
+  }
+  const supervisorScope: ServerSupervisorScope =
+    role === 'supervisor' ? normalizeServerSupervisorScope(body.supervisorScope) : 'both';
   const linkedMemberId =
     typeof body.linkedMemberId === 'string' && UUID_RE.test(body.linkedMemberId.trim())
       ? body.linkedMemberId.trim()
@@ -2496,6 +2583,7 @@ export async function handleCreateUser(
     },
     app_metadata: {
       role,
+      supervisor_scope: supervisorScope,
       account_status: 'approved',
       provisioned_by_admin: true,
     },
@@ -2543,6 +2631,8 @@ export async function handleCreateUser(
       body: { error: `تم إنشاء الحساب لكن تعذّر حفظ الصلاحية: ${upsertErr.message}` },
     };
   }
+
+  await trySyncProfileSupervisorScope(auth.adminClient, created.user.id, supervisorScope);
 
   let finalLinkedMemberId = linkedMemberId;
   const autoEnrollSubscriber = body.autoEnrollSubscriber === true;
@@ -2609,11 +2699,12 @@ export async function handleCreateUser(
     'user_manage',
     'profiles',
     created.user.id,
-    `إنشاء واعتماد مستخدم جديد: ${fullName} (${phone || username} · ${role})`,
+    `إنشاء واعتماد مستخدم جديد: ${fullName} (${phone || username} · ${role}${role === 'supervisor' ? ` · ${supervisorScopeLabelAr(supervisorScope)}` : ''})`,
     {
       target_username: username,
       phone,
       role,
+      supervisor_scope: supervisorScope,
       account_status: 'approved',
       must_change_password: mustChangePassword,
       linked_member_id: finalLinkedMemberId,
@@ -2625,6 +2716,7 @@ export async function handleCreateUser(
     body: {
       user: {
         ...profileRow,
+        supervisor_scope: supervisorScope,
         linked_member_id: finalLinkedMemberId,
         last_sign_in_at: null,
       },
@@ -2659,6 +2751,29 @@ export async function handleUpdateUser(
     typeof body.role === 'string' && VALID_ROLES.includes(body.role as ServerUserRole)
       ? (body.role as ServerUserRole)
       : currentRole;
+
+  if (
+    body.supervisorScope !== undefined &&
+    body.supervisorScope !== null &&
+    (typeof body.supervisorScope !== 'string' ||
+      !VALID_SUPERVISOR_SCOPES.includes(body.supervisorScope as ServerSupervisorScope))
+  ) {
+    return { status: 400, body: { error: 'نطاق الإشراف المحدد غير صالح.' } };
+  }
+
+  const { data: existingAuthUserData } = await auth.adminClient.auth.admin.getUserById(userId);
+  const existingAppMeta =
+    existingAuthUserData?.user?.app_metadata &&
+    typeof existingAuthUserData.user.app_metadata === 'object'
+      ? (existingAuthUserData.user.app_metadata as Record<string, unknown>)
+      : {};
+  const currentScope = normalizeServerSupervisorScope(existingAppMeta.supervisor_scope);
+  const nextSupervisorScope: ServerSupervisorScope =
+    nextRole === 'supervisor'
+      ? body.supervisorScope !== undefined && body.supervisorScope !== null
+        ? normalizeServerSupervisorScope(body.supervisorScope)
+        : currentScope
+      : 'both';
 
   let nextAccountStatus: ServerAccountStatus = target.account_status as ServerAccountStatus;
   if (
@@ -2762,7 +2877,9 @@ export async function handleUpdateUser(
       username: nextUsername,
     },
     app_metadata: {
+      ...existingAppMeta,
       role: nextRole,
+      supervisor_scope: nextSupervisorScope,
       account_status: nextAccountStatus,
     },
   };
@@ -2820,7 +2937,12 @@ export async function handleUpdateUser(
     return { status: 500, body: { error: `تعذّر تحديث بيانات المستخدم: ${updateErr.message}` } };
   }
 
-  let finalProfile = updated;
+  await trySyncProfileSupervisorScope(auth.adminClient, userId, nextSupervisorScope);
+
+  let finalProfile: Record<string, unknown> = {
+    ...(updated as Record<string, unknown>),
+    supervisor_scope: nextSupervisorScope,
+  };
 
   // Optional atomic update/creation of scheduled monthly subscription amount (المبلغ الشهري المقرر)
   const hasMonthlyAmount =
@@ -2904,11 +3026,12 @@ export async function handleUpdateUser(
     'user_manage',
     'profiles',
     userId,
-    `تحديث حساب ${nextFullName || nextUsername}: ${nextRole} · ${nextAccountStatus}${effectiveNewPassword ? ' (إعادة تعيين كلمة المرور)' : ''}`,
+    `تحديث حساب ${nextFullName || nextUsername}: ${nextRole}${nextRole === 'supervisor' ? ` (${supervisorScopeLabelAr(nextSupervisorScope)})` : ''} · ${nextAccountStatus}${effectiveNewPassword ? ' (إعادة تعيين كلمة المرور)' : ''}`,
     {
       target_username: nextUsername,
       phone: nextPhone,
       role: nextRole,
+      supervisor_scope: nextSupervisorScope,
       account_status: nextAccountStatus,
       is_active: nextActive,
       password_reset: Boolean(effectiveNewPassword),
@@ -2918,7 +3041,10 @@ export async function handleUpdateUser(
   return {
     status: 200,
     body: {
-      user: finalProfile,
+      user: {
+        ...finalProfile,
+        supervisor_scope: nextSupervisorScope,
+      },
       ...(generateTempPassword ? { temporaryPassword: effectiveNewPassword } : {}),
     },
   };
@@ -3709,6 +3835,15 @@ export async function handleMigrateLocalData(
 ): Promise<ApiResult> {
   const auth = await authenticateRequest(authHeader, ['admin', 'supervisor']);
   if ('failure' in auth) return auth.failure;
+  if (!hasServerFundSupervision(auth.actor, 'monthly')) {
+    return {
+      status: 403,
+      body: {
+        error:
+          'صلاحية الإشراف الخاصة بك مخصصة لصندوق الجمع لشهر رمضان فقط ولا تشمل ترحيل بيانات صندوق الجمع الشهري.',
+      },
+    };
+  }
 
   return importRecordsSafely(auth.adminClient, auth.actor, body, {
     overwriteExistingPayments: false,

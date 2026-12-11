@@ -35,6 +35,7 @@ import {
   FIELD_LIMITS,
   FIXED_CURRENCY,
   PasswordRecoveryRequest,
+  SupervisorScope,
   UserProfile,
   UserRole,
 } from '../types';
@@ -47,8 +48,12 @@ import {
 import {
   ACCOUNT_STATUS_LABELS,
   ALL_ACCOUNT_STATUSES,
+  ALL_SUPERVISOR_SCOPES,
   ALL_USER_ROLES,
+  normalizeSupervisorScope,
   ROLE_LABELS,
+  SUPERVISOR_SCOPE_DESCRIPTIONS,
+  SUPERVISOR_SCOPE_LABELS,
 } from '../utils/permissions';
 import { RolePermissionsMatrix } from './RolePermissionsMatrix';
 
@@ -134,6 +139,7 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
   const [newPhone, setNewPhone] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [newRole, setNewRole] = useState<UserRole>('member');
+  const [newSupervisorScope, setNewSupervisorScope] = useState<SupervisorScope>('both');
   const [newLinkedMemberId, setNewLinkedMemberId] = useState('');
   const [newAutoEnrollSubscriber, setNewAutoEnrollSubscriber] = useState(true);
   const [newSubscriberAmount, setNewSubscriberAmount] = useState('10');
@@ -142,16 +148,18 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
 
   // Pending approvals state
   const [approvalRoles, setApprovalRoles] = useState<Record<string, UserRole>>({});
+  const [approvalScopes, setApprovalScopes] = useState<Record<string, SupervisorScope>>({});
   const [approvalMembers, setApprovalMembers] = useState<Record<string, string>>({});
   const [rejectReasonMap, setRejectReasonMap] = useState<Record<string, string>>({});
   const [actingUserId, setActingUserId] = useState<string | null>(null);
   const [confirmDeleteUserId, setConfirmDeleteUserId] = useState<string | null>(null);
 
-  // Edit user details (name, phone, role, linked member, scheduled monthly amount)
+  // Edit user details (name, phone, role, supervisor scope, linked member, scheduled monthly amount)
   const [editingUser, setEditingUser] = useState<UserProfile | null>(null);
   const [editFullName, setEditFullName] = useState('');
   const [editPhone, setEditPhone] = useState('');
   const [editRole, setEditRole] = useState<UserRole>('member');
+  const [editSupervisorScope, setEditSupervisorScope] = useState<SupervisorScope>('both');
   const [editLinkedMemberId, setEditLinkedMemberId] = useState('');
   const [editMonthlyAmount, setEditMonthlyAmount] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
@@ -302,6 +310,7 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
         phone: normalizedNewPhone,
         password: newPassword,
         role: newRole,
+        ...(newRole === 'supervisor' ? { supervisorScope: newSupervisorScope } : {}),
         linkedMemberId: newLinkedMemberId || null,
         mustChangePassword: newMustChangePassword,
         ...(shouldAutoEnroll
@@ -322,6 +331,7 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
       setNewPhone('');
       setNewPassword('');
       setNewRole('member');
+      setNewSupervisorScope('both');
       setNewLinkedMemberId('');
       setNewAutoEnrollSubscriber(true);
       setNewMustChangePassword(true);
@@ -345,10 +355,13 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
     setActingUserId(target.id);
     try {
       const assignedRole = approvalRoles[target.id] || 'member';
+      const assignedScope =
+        assignedRole === 'supervisor' ? (approvalScopes[target.id] || 'both') : undefined;
       const linkedMemberId = approvalMembers[target.id] || target.linkedMemberId || null;
       await adminUpdateUser({
         userId: target.id,
         role: assignedRole,
+        ...(assignedScope ? { supervisorScope: assignedScope } : {}),
         accountStatus: 'approved',
         fullName: target.fullName,
         phone: target.phone,
@@ -396,6 +409,9 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
       await adminUpdateUser({
         userId: target.id,
         role,
+        ...(role === 'supervisor'
+          ? { supervisorScope: normalizeSupervisorScope(target.supervisorScope) }
+          : {}),
         accountStatus: target.accountStatus,
         fullName: target.fullName,
         phone: target.phone,
@@ -412,6 +428,35 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
     }
   };
 
+  const handleUpdateSupervisorScope = async (
+    target: UserProfile,
+    supervisorScope: SupervisorScope
+  ) => {
+    setUsersError(null);
+    setActingUserId(target.id);
+    try {
+      await adminUpdateUser({
+        userId: target.id,
+        role: target.role,
+        supervisorScope,
+        accountStatus: target.accountStatus,
+        fullName: target.fullName,
+        phone: target.phone,
+        linkedMemberId: target.linkedMemberId ?? null,
+        statusReason: target.statusReason,
+      });
+      onNotify(
+        `تم تحديث نطاق إشراف ${target.fullName || target.username} إلى «${SUPERVISOR_SCOPE_LABELS[supervisorScope]}».`
+      );
+      await loadAdminSecurityData();
+      await onDataMutated();
+    } catch (err) {
+      setUsersError(err instanceof Error ? err.message : 'تعذّر تحديث نطاق الإشراف.');
+    } finally {
+      setActingUserId(null);
+    }
+  };
+
   const handleUpdateUserStatus = async (target: UserProfile, accountStatus: AccountStatus) => {
     setUsersError(null);
     setActingUserId(target.id);
@@ -419,6 +464,9 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
       await adminUpdateUser({
         userId: target.id,
         role: target.role,
+        ...(target.role === 'supervisor'
+          ? { supervisorScope: normalizeSupervisorScope(target.supervisorScope) }
+          : {}),
         accountStatus,
         fullName: target.fullName,
         phone: target.phone,
@@ -446,6 +494,7 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
     setEditFullName(target.fullName || '');
     setEditPhone(target.phone || '');
     setEditRole(target.role);
+    setEditSupervisorScope(normalizeSupervisorScope(target.supervisorScope));
     const currentLinkedId = target.linkedMemberId || '';
     setEditLinkedMemberId(currentLinkedId);
     const linkedMember = currentLinkedId ? memberById.get(currentLinkedId) : undefined;
@@ -497,6 +546,7 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
       await adminUpdateUser({
         userId: editingUser.id,
         role: nextRole,
+        ...(nextRole === 'supervisor' ? { supervisorScope: editSupervisorScope } : {}),
         accountStatus: editingUser.accountStatus,
         fullName: trimmedName,
         phone: normalizedEditPhone,
@@ -510,7 +560,11 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
           : {}),
       });
       setEditingUser(null);
-      onNotify('تم تحديث بيانات الفرد والدور والمبلغ الشهري المقرر بنجاح.');
+      onNotify(
+        nextRole === 'supervisor'
+          ? `تم تحديث بيانات الفرد ونطاق الإشراف (${SUPERVISOR_SCOPE_LABELS[editSupervisorScope]}) بنجاح.`
+          : 'تم تحديث بيانات الفرد والدور والمبلغ الشهري المقرر بنجاح.'
+      );
       await loadAdminSecurityData();
       await onDataMutated();
     } catch (err) {
@@ -539,6 +593,9 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
       const result = await adminUpdateUser({
         userId: resetTargetUser.id,
         role: resetTargetUser.role,
+        ...(resetTargetUser.role === 'supervisor'
+          ? { supervisorScope: normalizeSupervisorScope(resetTargetUser.supervisorScope) }
+          : {}),
         accountStatus: resetTargetUser.accountStatus,
         fullName: resetTargetUser.fullName,
         phone: resetTargetUser.phone,
@@ -860,6 +917,31 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
             </select>
           </div>
 
+          {newRole === 'supervisor' && (
+            <div className="bg-sky-50/70 border border-sky-200 rounded-lg p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="space-y-0.5">
+                <label className="block text-xs font-bold text-sky-950">
+                  نطاق الإشراف المخصص للمشرف
+                </label>
+                <p className="text-[11px] text-sky-900/80">
+                  {SUPERVISOR_SCOPE_DESCRIPTIONS[newSupervisorScope]}
+                </p>
+              </div>
+              <select
+                aria-label="نطاق إشراف المشرف الجديد"
+                value={newSupervisorScope}
+                onChange={(e) => setNewSupervisorScope(e.target.value as SupervisorScope)}
+                className="h-9 px-3 rounded-lg border border-sky-300 bg-white text-xs font-semibold text-slate-800 shrink-0"
+              >
+                {ALL_SUPERVISOR_SCOPES.map((scope) => (
+                  <option key={scope} value={scope}>
+                    {SUPERVISOR_SCOPE_LABELS[scope]}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-3">
               <select
@@ -995,6 +1077,27 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
                         </option>
                       ))}
                     </select>
+
+                    {chosenRole === 'supervisor' && (
+                      <select
+                        aria-label="نطاق الإشراف عند الاعتماد"
+                        value={approvalScopes[pending.id] || 'both'}
+                        disabled={busy}
+                        onChange={(e) =>
+                          setApprovalScopes((prev) => ({
+                            ...prev,
+                            [pending.id]: e.target.value as SupervisorScope,
+                          }))
+                        }
+                        className="h-9 px-2.5 rounded-lg border border-sky-300 bg-sky-50 text-sky-950 text-xs font-semibold"
+                      >
+                        {ALL_SUPERVISOR_SCOPES.map((scope) => (
+                          <option key={scope} value={scope}>
+                            {SUPERVISOR_SCOPE_LABELS[scope]}
+                          </option>
+                        ))}
+                      </select>
+                    )}
 
                     <select
                       aria-label="ربط بسجل عضو عائلة"
@@ -1146,6 +1249,33 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
                   </p>
                 )}
               </div>
+
+              {editRole === 'supervisor' && (
+                <div className="sm:col-span-2 lg:col-span-3 bg-sky-50/70 border border-sky-200 rounded-lg p-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-bold text-sky-950 mb-0.5">
+                        نطاق الإشراف المخصص للصندوق
+                      </label>
+                      <p className="text-[11px] text-sky-900/80">
+                        {SUPERVISOR_SCOPE_DESCRIPTIONS[editSupervisorScope]}
+                      </p>
+                    </div>
+                    <select
+                      aria-label="تعديل نطاق إشراف المشرف"
+                      value={editSupervisorScope}
+                      onChange={(e) => setEditSupervisorScope(e.target.value as SupervisorScope)}
+                      className="h-10 px-3 rounded-lg border border-sky-300 bg-white text-xs font-semibold text-slate-900 shrink-0"
+                    >
+                      {ALL_SUPERVISOR_SCOPES.map((scope) => (
+                        <option key={scope} value={scope}>
+                          {SUPERVISOR_SCOPE_LABELS[scope]}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              )}
 
               <div>
                 <label className="block text-[11px] font-semibold text-slate-700 mb-1">
@@ -1425,19 +1555,46 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
                     </td>
 
                     <td className="px-3 py-3">
-                      <select
-                        aria-label="دور المستخدم"
-                        value={u.role}
-                        disabled={isSelf || isLastActiveAdmin || busy}
-                        onChange={(e) => void handleUpdateUserRole(u, e.target.value as UserRole)}
-                        className="h-9 px-2.5 rounded-lg border border-slate-200 bg-white text-xs disabled:opacity-60"
-                      >
-                        {ALL_USER_ROLES.map((r) => (
-                          <option key={r} value={r}>
-                            {ROLE_LABELS[r]}
-                          </option>
-                        ))}
-                      </select>
+                      <div className="flex flex-col gap-1.5 items-start">
+                        <select
+                          aria-label="دور المستخدم"
+                          value={u.role}
+                          disabled={isSelf || isLastActiveAdmin || busy}
+                          onChange={(e) => void handleUpdateUserRole(u, e.target.value as UserRole)}
+                          className="h-9 px-2.5 rounded-lg border border-slate-200 bg-white text-xs disabled:opacity-60"
+                        >
+                          {ALL_USER_ROLES.map((r) => (
+                            <option key={r} value={r}>
+                              {ROLE_LABELS[r]}
+                            </option>
+                          ))}
+                        </select>
+                        {u.role === 'supervisor' && (
+                          <select
+                            aria-label="نطاق إشراف الصندوق"
+                            value={normalizeSupervisorScope(u.supervisorScope)}
+                            disabled={busy}
+                            onChange={(e) =>
+                              void handleUpdateSupervisorScope(
+                                u,
+                                e.target.value as SupervisorScope
+                              )
+                            }
+                            title={
+                              SUPERVISOR_SCOPE_DESCRIPTIONS[
+                                normalizeSupervisorScope(u.supervisorScope)
+                              ]
+                            }
+                            className="h-8 px-2 rounded-lg border border-sky-200 bg-sky-50 text-sky-950 text-[11px] font-semibold disabled:opacity-60"
+                          >
+                            {ALL_SUPERVISOR_SCOPES.map((scope) => (
+                              <option key={scope} value={scope}>
+                                {SUPERVISOR_SCOPE_LABELS[scope]}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                      </div>
                     </td>
 
                     <td className="px-3 py-3">

@@ -47,6 +47,18 @@ ALTER TABLE public.profiles
   ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE public.profiles
   ADD COLUMN IF NOT EXISTS sessions_revoked_at TIMESTAMPTZ;
+ALTER TABLE public.profiles
+  ADD COLUMN IF NOT EXISTS supervisor_scope TEXT NOT NULL DEFAULT 'both';
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'profiles_supervisor_scope_check'
+  ) THEN
+    ALTER TABLE public.profiles
+      ADD CONSTRAINT profiles_supervisor_scope_check
+      CHECK (supervisor_scope IN ('monthly', 'ramadan', 'both'));
+  END IF;
+END $$;
 
 -- 1.1b Atomic One-Time Administrator Bootstrap State Table (with lease TTL for resilience)
 CREATE TABLE IF NOT EXISTS public.system_bootstrap_state (
@@ -377,6 +389,33 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
   SELECT COALESCE(public.current_user_role() = ANY(allowed_roles), FALSE);
+$$;
+
+-- Fund-specific supervision check ('monthly' or 'ramadan'):
+-- Approved admins always pass; approved supervisors pass when supervisor_scope matches target_fund or 'both'.
+CREATE OR REPLACE FUNCTION public.has_fund_supervision(target_fund TEXT)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.profiles p
+    WHERE p.id = auth.uid()
+      AND p.is_active = TRUE
+      AND p.account_status = 'approved'
+      AND p.must_change_password = FALSE
+      AND public.is_jwt_session_valid(p.sessions_revoked_at)
+      AND (
+        p.role = 'admin'
+        OR (
+          p.role = 'supervisor'
+          AND COALESCE(p.supervisor_scope, 'both') IN (target_fund, 'both')
+        )
+      )
+  );
 $$;
 
 -- Member role access is strictly limited to administrator-verified linked_member_id
@@ -784,6 +823,7 @@ REVOKE ALL ON FUNCTION public.is_active_user() FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.is_approved_user() FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.current_user_account_status() FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.has_any_role(TEXT[]) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.has_fund_supervision(TEXT) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.can_access_family_member(UUID, TEXT) FROM PUBLIC, anon;
 
 GRANT EXECUTE ON FUNCTION public.is_jwt_session_valid(TIMESTAMPTZ) TO authenticated, service_role;
@@ -793,6 +833,7 @@ GRANT EXECUTE ON FUNCTION public.is_active_user() TO authenticated, service_role
 GRANT EXECUTE ON FUNCTION public.is_approved_user() TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.current_user_account_status() TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.has_any_role(TEXT[]) TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.has_fund_supervision(TEXT) TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.can_access_family_member(UUID, TEXT) TO authenticated, service_role;
 
 REVOKE ALL ON FUNCTION public.clear_must_change_password() FROM PUBLIC, anon, authenticated;
@@ -1092,8 +1133,8 @@ DROP POLICY IF EXISTS "fund_settings_update_admin_supervisor" ON public.fund_set
 CREATE POLICY "fund_settings_update_admin_supervisor"
   ON public.fund_settings FOR UPDATE
   TO authenticated
-  USING (public.has_any_role(ARRAY['admin', 'supervisor']))
-  WITH CHECK (public.has_any_role(ARRAY['admin', 'supervisor']));
+  USING (public.has_fund_supervision('monthly'))
+  WITH CHECK (public.has_fund_supervision('monthly'));
 
 -- 4.3 family_members policies (scoped for 'member' role to their personal record)
 DROP POLICY IF EXISTS "family_members_select_active" ON public.family_members;
@@ -1106,20 +1147,20 @@ DROP POLICY IF EXISTS "family_members_insert_admin_supervisor" ON public.family_
 CREATE POLICY "family_members_insert_admin_supervisor"
   ON public.family_members FOR INSERT
   TO authenticated
-  WITH CHECK (public.has_any_role(ARRAY['admin', 'supervisor']));
+  WITH CHECK (public.has_fund_supervision('monthly'));
 
 DROP POLICY IF EXISTS "family_members_update_admin_supervisor" ON public.family_members;
 CREATE POLICY "family_members_update_admin_supervisor"
   ON public.family_members FOR UPDATE
   TO authenticated
-  USING (public.has_any_role(ARRAY['admin', 'supervisor']))
-  WITH CHECK (public.has_any_role(ARRAY['admin', 'supervisor']));
+  USING (public.has_fund_supervision('monthly'))
+  WITH CHECK (public.has_fund_supervision('monthly'));
 
 DROP POLICY IF EXISTS "family_members_delete_admin_supervisor" ON public.family_members;
 CREATE POLICY "family_members_delete_admin_supervisor"
   ON public.family_members FOR DELETE
   TO authenticated
-  USING (public.has_any_role(ARRAY['admin', 'supervisor']));
+  USING (public.has_fund_supervision('monthly'));
 
 -- 4.4 monthly_payments policies (scoped for 'member' role to their personal payments)
 DROP POLICY IF EXISTS "monthly_payments_select_active" ON public.monthly_payments;
@@ -1139,20 +1180,20 @@ DROP POLICY IF EXISTS "monthly_payments_insert_admin_supervisor" ON public.month
 CREATE POLICY "monthly_payments_insert_admin_supervisor"
   ON public.monthly_payments FOR INSERT
   TO authenticated
-  WITH CHECK (public.has_any_role(ARRAY['admin', 'supervisor']));
+  WITH CHECK (public.has_fund_supervision('monthly'));
 
 DROP POLICY IF EXISTS "monthly_payments_update_admin_supervisor" ON public.monthly_payments;
 CREATE POLICY "monthly_payments_update_admin_supervisor"
   ON public.monthly_payments FOR UPDATE
   TO authenticated
-  USING (public.has_any_role(ARRAY['admin', 'supervisor']))
-  WITH CHECK (public.has_any_role(ARRAY['admin', 'supervisor']));
+  USING (public.has_fund_supervision('monthly'))
+  WITH CHECK (public.has_fund_supervision('monthly'));
 
 DROP POLICY IF EXISTS "monthly_payments_delete_admin_supervisor" ON public.monthly_payments;
 CREATE POLICY "monthly_payments_delete_admin_supervisor"
   ON public.monthly_payments FOR DELETE
   TO authenticated
-  USING (public.has_any_role(ARRAY['admin', 'supervisor']));
+  USING (public.has_fund_supervision('monthly'));
 
 -- 4.5 payment_attachments policies (scoped for 'member' role to their personal attachments)
 DROP POLICY IF EXISTS "payment_attachments_select_active" ON public.payment_attachments;
@@ -1176,13 +1217,13 @@ DROP POLICY IF EXISTS "payment_attachments_insert_admin_supervisor" ON public.pa
 CREATE POLICY "payment_attachments_insert_admin_supervisor"
   ON public.payment_attachments FOR INSERT
   TO authenticated
-  WITH CHECK (public.has_any_role(ARRAY['admin', 'supervisor']));
+  WITH CHECK (public.has_fund_supervision('monthly'));
 
 DROP POLICY IF EXISTS "payment_attachments_delete_admin_supervisor" ON public.payment_attachments;
 CREATE POLICY "payment_attachments_delete_admin_supervisor"
   ON public.payment_attachments FOR DELETE
   TO authenticated
-  USING (public.has_any_role(ARRAY['admin', 'supervisor']));
+  USING (public.has_fund_supervision('monthly'));
 
 -- 4.6 activity_logs policies (admin, supervisor, viewer read-only; inserts via triggers & server functions)
 DROP POLICY IF EXISTS "activity_logs_select_active" ON public.activity_logs;
@@ -1241,7 +1282,7 @@ CREATE POLICY "fund_attachments_upload_admin_supervisor"
   TO authenticated
   WITH CHECK (
     bucket_id = 'fund-attachments'
-    AND public.has_any_role(ARRAY['admin', 'supervisor'])
+    AND public.has_fund_supervision('monthly')
   );
 
 DROP POLICY IF EXISTS "fund_attachments_delete_admin_supervisor" ON storage.objects;
@@ -1250,7 +1291,7 @@ CREATE POLICY "fund_attachments_delete_admin_supervisor"
   TO authenticated
   USING (
     bucket_id = 'fund-attachments'
-    AND public.has_any_role(ARRAY['admin', 'supervisor'])
+    AND public.has_fund_supervision('monthly')
   );
 
 -- ============================================================================
@@ -1288,8 +1329,8 @@ DROP POLICY IF EXISTS "ramadan_settings_write_admin_supervisor" ON public.ramada
 CREATE POLICY "ramadan_settings_write_admin_supervisor"
   ON public.ramadan_member_settings FOR ALL
   TO authenticated
-  USING (public.has_any_role(ARRAY['admin', 'supervisor']))
-  WITH CHECK (public.has_any_role(ARRAY['admin', 'supervisor']));
+  USING (public.has_fund_supervision('ramadan'))
+  WITH CHECK (public.has_fund_supervision('ramadan'));
 
 CREATE TABLE IF NOT EXISTS public.ramadan_payments (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -1335,8 +1376,8 @@ DROP POLICY IF EXISTS "ramadan_payments_write_admin_supervisor" ON public.ramada
 CREATE POLICY "ramadan_payments_write_admin_supervisor"
   ON public.ramadan_payments FOR ALL
   TO authenticated
-  USING (public.has_any_role(ARRAY['admin', 'supervisor']))
-  WITH CHECK (public.has_any_role(ARRAY['admin', 'supervisor']));
+  USING (public.has_fund_supervision('ramadan'))
+  WITH CHECK (public.has_fund_supervision('ramadan'));
 
 -- ============================================================================
 -- 6. REALTIME PUBLICATION (Live Multi-User Synchronization)

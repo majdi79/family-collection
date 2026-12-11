@@ -1,4 +1,4 @@
-import { AccountStatus, UserRole } from '../types';
+import { AccountStatus, SupervisorScope, UserRole } from '../types';
 
 export interface RolePermissions {
   canViewAll: boolean;
@@ -6,7 +6,9 @@ export interface RolePermissions {
   canViewGroupReports: boolean;
   canManageMembers: boolean;
   canRecordPayments: boolean;
+  canRecordRamadanPayments: boolean;
   canSendReminders: boolean;
+  canSendRamadanReminders: boolean;
   canEditFundSettings: boolean;
   canUploadAttachments: boolean;
   canDeleteAttachments: boolean;
@@ -18,6 +20,7 @@ export interface RolePermissions {
   canExportAllRecords: boolean;
   canExportOwnRecord: boolean;
   canViewRolePermissions: boolean;
+  supervisorScope: SupervisorScope;
 }
 
 export interface PermissionMatrixItem {
@@ -136,6 +139,28 @@ export const PERMISSION_MATRIX_GROUPS: PermissionMatrixGroup[] = [
 
 export const ALL_USER_ROLES: UserRole[] = ['admin', 'supervisor', 'member', 'viewer'];
 
+export const ALL_SUPERVISOR_SCOPES: SupervisorScope[] = ['both', 'monthly', 'ramadan'];
+
+export const SUPERVISOR_SCOPE_LABELS: Record<SupervisorScope, string> = {
+  monthly: 'صندوق الجمع الشهري فقط',
+  ramadan: 'صندوق الجمع لشهر رمضان فقط',
+  both: 'الصندوقين معاً (الشهري ورمضان)',
+};
+
+export const SUPERVISOR_SCOPE_ROLE_TITLES: Record<SupervisorScope, string> = {
+  monthly: 'مشرف صندوق الجمع الشهري',
+  ramadan: 'مشرف صندوق الجمع لشهر رمضان',
+  both: 'مشرف الصندوقين (الشهري ورمضان)',
+};
+
+export const SUPERVISOR_SCOPE_DESCRIPTIONS: Record<SupervisorScope, string> = {
+  monthly:
+    'يشرف على التحصيل الشهري وأفراد العائلة والتذكيرات والمرفقات وإعدادات الصندوق، مع عرض فقط لصندوق شهر رمضان.',
+  ramadan:
+    'يشرف على صندوق الجمع لشهر رمضان (تحديد المشتركين، تعديل المبالغ، تسجيل الدفعات، والتذكيرات)، مع عرض فقط لصندوق الجمع الشهري.',
+  both: 'يشرف بشكل كامل على صندوق الجمع الشهري وصندوق الجمع لشهر رمضان معاً.',
+};
+
 export const ALL_ACCOUNT_STATUSES: AccountStatus[] = [
   'approved',
   'pending',
@@ -153,7 +178,8 @@ export const ROLE_LABELS: Record<UserRole, string> = {
 
 export const ROLE_DESCRIPTIONS: Record<UserRole, string> = {
   admin: 'إدارة كاملة للنظام: الأفراد، التحصيل، الإعدادات، المرفقات، إدارة المستخدمين، والنسخ الاحتياطي.',
-  supervisor: 'إدارة السجلات المالية المصرح بها وأفراد العائلة والمرفقات والتذكيرات والتصدير.',
+  supervisor:
+    'إشراف مالي يمكن تخصيصه لصندوق الجمع الشهري أو لصندوق الجمع لشهر رمضان أو لكليهما معاً.',
   member: 'الاطلاع على تقريره وسجله الشخصي وتصدير سجله فقط، دون صلاحية الاطلاع على تقارير أو سجلات بقية المستخدمين.',
   viewer: 'عرض السجلات والتقارير والكشوفات والمرفقات وسجل النشاط للقراءة فقط دون تعديل أو حذف.',
 };
@@ -183,8 +209,31 @@ export function normalizeUserRole(raw: unknown): UserRole {
   return 'viewer';
 }
 
-export function getRolePermissions(role: UserRole | null | undefined): RolePermissions {
+export function normalizeSupervisorScope(raw: unknown): SupervisorScope {
+  const val = String(raw || '').toLowerCase();
+  if (val === 'monthly' || val === 'ramadan' || val === 'both') {
+    return val;
+  }
+  return 'both';
+}
+
+export function formatRoleDisplayLabel(
+  role: UserRole | null | undefined,
+  supervisorScope?: SupervisorScope | null
+): string {
+  const effective = normalizeUserRole(role);
+  if (effective === 'supervisor') {
+    return SUPERVISOR_SCOPE_ROLE_TITLES[normalizeSupervisorScope(supervisorScope)];
+  }
+  return ROLE_LABELS[effective];
+}
+
+export function getRolePermissions(
+  role: UserRole | null | undefined,
+  supervisorScope?: SupervisorScope | null
+): RolePermissions {
   const effective: UserRole = normalizeUserRole(role);
+  const scope: SupervisorScope = normalizeSupervisorScope(supervisorScope);
 
   if (effective === 'admin') {
     return {
@@ -193,7 +242,9 @@ export function getRolePermissions(role: UserRole | null | undefined): RolePermi
       canViewGroupReports: true,
       canManageMembers: true,
       canRecordPayments: true,
+      canRecordRamadanPayments: true,
       canSendReminders: true,
+      canSendRamadanReminders: true,
       canEditFundSettings: true,
       canUploadAttachments: true,
       canDeleteAttachments: true,
@@ -205,28 +256,34 @@ export function getRolePermissions(role: UserRole | null | undefined): RolePermi
       canExportAllRecords: true,
       canExportOwnRecord: true,
       canViewRolePermissions: true,
+      supervisorScope: 'both',
     };
   }
 
   if (effective === 'supervisor') {
+    const canMonthly = scope === 'monthly' || scope === 'both';
+    const canRamadan = scope === 'ramadan' || scope === 'both';
     return {
       canViewAll: true,
       isPersonalScopeOnly: false,
       canViewGroupReports: true,
-      canManageMembers: true,
-      canRecordPayments: true,
-      canSendReminders: true,
-      canEditFundSettings: true,
-      canUploadAttachments: true,
-      canDeleteAttachments: true,
+      canManageMembers: canMonthly,
+      canRecordPayments: canMonthly,
+      canRecordRamadanPayments: canRamadan,
+      canSendReminders: canMonthly,
+      canSendRamadanReminders: canRamadan,
+      canEditFundSettings: canMonthly,
+      canUploadAttachments: canMonthly,
+      canDeleteAttachments: canMonthly,
       canViewActivityLogs: true,
       canManageUsers: false,
       canBackupAndRestore: false,
-      canMigrateLocalData: true,
+      canMigrateLocalData: canMonthly,
       canExportExcel: true,
       canExportAllRecords: true,
       canExportOwnRecord: true,
       canViewRolePermissions: false,
+      supervisorScope: scope,
     };
   }
 
@@ -237,7 +294,9 @@ export function getRolePermissions(role: UserRole | null | undefined): RolePermi
       canViewGroupReports: false,
       canManageMembers: false,
       canRecordPayments: false,
+      canRecordRamadanPayments: false,
       canSendReminders: false,
+      canSendRamadanReminders: false,
       canEditFundSettings: false,
       canUploadAttachments: false,
       canDeleteAttachments: false,
@@ -249,6 +308,7 @@ export function getRolePermissions(role: UserRole | null | undefined): RolePermi
       canExportAllRecords: false,
       canExportOwnRecord: true,
       canViewRolePermissions: false,
+      supervisorScope: 'both',
     };
   }
 
@@ -259,7 +319,9 @@ export function getRolePermissions(role: UserRole | null | undefined): RolePermi
     canViewGroupReports: true,
     canManageMembers: false,
     canRecordPayments: false,
+    canRecordRamadanPayments: false,
     canSendReminders: false,
+    canSendRamadanReminders: false,
     canEditFundSettings: false,
     canUploadAttachments: false,
     canDeleteAttachments: false,
@@ -271,5 +333,6 @@ export function getRolePermissions(role: UserRole | null | undefined): RolePermi
     canExportAllRecords: true,
     canExportOwnRecord: true,
     canViewRolePermissions: false,
+    supervisorScope: 'both',
   };
 }

@@ -123,8 +123,10 @@ import { ContactManagementButtons } from './components/ContactManagementButtons'
 import {
   ACCOUNT_STATUS_DESCRIPTIONS,
   ACCOUNT_STATUS_LABELS,
+  formatRoleDisplayLabel,
   getRolePermissions,
-  ROLE_LABELS,
+  normalizeSupervisorScope,
+  SUPERVISOR_SCOPE_LABELS,
 } from './utils/permissions';
 
 const TAB_META: Record<ActiveTab, { label: string; shortLabel: string; title: string }> = {
@@ -208,6 +210,7 @@ export default function App() {
   // Toast feedback
   const [toast, setToast] = useState<string | null>(null);
   const reloadTimerRef = useRef<number | null>(null);
+  const initialSupervisorTabSetForRef = useRef<string | null>(null);
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -271,6 +274,7 @@ export default function App() {
         setForcedNewPassword('');
         setForcedConfirmPassword('');
         setForcedPasswordError(null);
+        initialSupervisorTabSetForRef.current = null;
         setDataLoading(false);
       }
       setUser(nextUser);
@@ -367,7 +371,15 @@ export default function App() {
         }
 
         const displayName = extractDisplayUsername(authUser, userProfile);
-        const rolePerms = getRolePermissions(userProfile.role);
+        const rolePerms = getRolePermissions(userProfile.role, userProfile.supervisorScope);
+        if (
+          userProfile.role === 'supervisor' &&
+          normalizeSupervisorScope(userProfile.supervisorScope) === 'ramadan' &&
+          initialSupervisorTabSetForRef.current !== userProfile.id
+        ) {
+          initialSupervisorTabSetForRef.current = userProfile.id;
+          setActiveTab('ramadan');
+        }
         const [data, ramadanData, contact, mgmtSubs] = await Promise.all([
           fetchAllFundData(displayName, {
             isPersonalScopeOnly: rolePerms.isPersonalScopeOnly,
@@ -442,7 +454,10 @@ export default function App() {
     );
   }, [members, payments]);
 
-  const permissions = useMemo(() => getRolePermissions(profile?.role), [profile?.role]);
+  const permissions = useMemo(
+    () => getRolePermissions(profile?.role, profile?.supervisorScope),
+    [profile?.role, profile?.supervisorScope]
+  );
   const forcedPasswordStrength = useMemo(
     () => checkStrongPassword(forcedNewPassword),
     [forcedNewPassword]
@@ -1071,8 +1086,8 @@ export default function App() {
   };
 
   const handleQuickMarkRamadanPaid = async (entry: ResolvedRamadanEntry) => {
-    if (!permissions.canRecordPayments) {
-      showToast('صلاحيتك للعرض فقط ولا تسمح بتسجيل الدفعات.');
+    if (!permissions.canRecordRamadanPayments) {
+      showToast('نطاق إشرافك لا يشمل تسجيل دفعات صندوق شهر رمضان.');
       return;
     }
     await saveRamadanPayment({
@@ -1096,8 +1111,8 @@ export default function App() {
     note: string;
     updateMemberDefaultAmount?: boolean;
   }) => {
-    if (!permissions.canRecordPayments) {
-      throw new Error('صلاحيتك للعرض فقط ولا تسمح بتسجيل الدفعات.');
+    if (!permissions.canRecordRamadanPayments) {
+      throw new Error('نطاق إشرافك لا يشمل تسجيل دفعات صندوق شهر رمضان.');
     }
     await saveRamadanPayment(data);
     showToast(
@@ -1111,8 +1126,8 @@ export default function App() {
   const handleSaveRamadanSettings = async (
     settings: { memberId: string; isEnrolled: boolean; monthlyAmount: number }[]
   ) => {
-    if (!permissions.canRecordPayments) {
-      throw new Error('صلاحيتك للعرض فقط ولا تسمح بتعديل مشتركي صندوق رمضان.');
+    if (!permissions.canRecordRamadanPayments) {
+      throw new Error('نطاق إشرافك لا يشمل تعديل مشتركي صندوق شهر رمضان.');
     }
     await saveRamadanMemberSettings(settings);
     showToast('تم حفظ قائمة مشتركي صندوق شهر رمضان والمبالغ الشهرية بنجاح.');
@@ -1283,7 +1298,7 @@ export default function App() {
               </div>
               {profile && (
                 <div className="text-[11px] text-teal-700 font-medium truncate">
-                  {ROLE_LABELS[profile.role]}
+                  {formatRoleDisplayLabel(profile.role, profile.supervisorScope)}
                 </div>
               )}
             </div>
@@ -1329,7 +1344,7 @@ export default function App() {
                   <span aria-hidden="true">·</span>
                   <span className="inline-flex items-center gap-1 text-teal-800 font-medium">
                     <ShieldCheck className="w-3.5 h-3.5" />
-                    <span>{ROLE_LABELS[profile.role]}</span>
+                    <span>{formatRoleDisplayLabel(profile.role, profile.supervisorScope)}</span>
                   </span>
                 </>
               )}
@@ -1388,6 +1403,38 @@ export default function App() {
               />
             </div>
           )}
+
+          {profile?.role === 'supervisor' &&
+            !dataLoading &&
+            (() => {
+              const scope = normalizeSupervisorScope(profile.supervisorScope);
+              const viewingUnassignedMonthly =
+                scope === 'ramadan' &&
+                (effectiveTab === 'ledger' ||
+                  effectiveTab === 'members' ||
+                  effectiveTab === 'reminders');
+              const viewingUnassignedRamadan = scope === 'monthly' && effectiveTab === 'ramadan';
+              if (!viewingUnassignedMonthly && !viewingUnassignedRamadan) return null;
+
+              return (
+                <div className="bg-sky-50/90 border border-sky-200 rounded-xl px-4 py-3 text-xs text-sky-950 flex flex-wrap items-center justify-between gap-2.5 no-print">
+                  <span>
+                    <strong>نطاق إشرافك: {SUPERVISOR_SCOPE_LABELS[scope]}</strong> — هذا القسم للعرض
+                    فقط؛ يمكنك التسجيل والتعديل في{' '}
+                    {scope === 'ramadan' ? 'صندوق الجمع لشهر رمضان' : 'صندوق الجمع الشهري'}.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab(scope === 'ramadan' ? 'ramadan' : 'ledger')}
+                    className="h-8 px-3 bg-sky-700 hover:bg-sky-800 text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer shrink-0"
+                  >
+                    {scope === 'ramadan'
+                      ? 'الانتقال إلى صندوق شهر رمضان'
+                      : 'الانتقال إلى التحصيل الشهري'}
+                  </button>
+                </div>
+              );
+            })()}
 
           {dbState === 'error' && dbError && (
             <div className="bg-red-50 border border-red-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-sm text-red-800 no-print">
@@ -1457,8 +1504,8 @@ export default function App() {
                 ramadanSettings={scopedRamadanSettings}
                 selectedMonth={selectedMonth}
                 loading={dataLoading}
-                canRecordPayments={permissions.canRecordPayments}
-                canSendReminders={permissions.canSendReminders}
+                canRecordPayments={permissions.canRecordRamadanPayments}
+                canSendReminders={permissions.canSendRamadanReminders}
                 canExportExcel={permissions.canExportExcel}
                 isPersonalScopeOnly={permissions.isPersonalScopeOnly}
                 memberRoleMap={memberRoleMap}
@@ -1531,6 +1578,7 @@ export default function App() {
                 canExportExcel={permissions.canExportExcel}
                 canViewGroupReports={permissions.canViewGroupReports}
                 canSendWhatsAppReports={permissions.canSendReminders}
+                canSendRamadanWhatsAppReports={permissions.canSendRamadanReminders}
                 isPersonalScopeOnly={permissions.isPersonalScopeOnly}
                 linkedMemberId={linkedMemberId}
                 adminContact={adminContact}

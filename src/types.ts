@@ -4,6 +4,8 @@ export type ActiveTab = 'ledger' | 'ramadan' | 'members' | 'reminders' | 'report
 
 export type UserRole = 'admin' | 'supervisor' | 'member' | 'viewer';
 
+export type SupervisorScope = 'monthly' | 'ramadan' | 'both';
+
 export type AccountStatus = 'pending' | 'approved' | 'rejected' | 'suspended' | 'deactivated';
 
 export type DatabaseConnectionState = 'connecting' | 'connected' | 'error' | 'unconfigured';
@@ -15,6 +17,7 @@ export interface UserProfile {
   fullName: string;
   phone: string;
   role: UserRole;
+  supervisorScope?: SupervisorScope;
   accountStatus: AccountStatus;
   isActive: boolean;
   approvedBy?: string | null;

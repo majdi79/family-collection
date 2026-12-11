@@ -13,6 +13,7 @@ import {
   PaymentStatus,
   RamadanMemberSetting,
   RamadanPayment,
+  SupervisorScope,
   UserFund,
   UserProfile,
   UserRole,
@@ -25,7 +26,7 @@ import {
   normalizeBahrainPhone,
   normalizePhoneInput,
 } from './utils/format';
-import { normalizeUserRole } from './utils/permissions';
+import { normalizeSupervisorScope, normalizeUserRole } from './utils/permissions';
 
 const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL || '').trim();
 const SUPABASE_ANON_KEY = (import.meta.env.VITE_SUPABASE_ANON_KEY || '').trim();
@@ -561,6 +562,7 @@ function mapAccountStatus(raw: unknown, isActiveFallback: boolean): AccountStatu
 
 function mapProfileRow(row: Record<string, unknown>): UserProfile {
   const role: UserRole = normalizeUserRole(row.role);
+  const supervisorScope: SupervisorScope = normalizeSupervisorScope(row.supervisor_scope);
   const isActive = row.is_active === true;
   const accountStatus = mapAccountStatus(row.account_status, isActive);
   return {
@@ -570,6 +572,7 @@ function mapProfileRow(row: Record<string, unknown>): UserProfile {
     fullName: String(row.full_name || ''),
     phone: String(row.phone || ''),
     role,
+    supervisorScope,
     accountStatus,
     isActive: isActive && accountStatus === 'approved',
     approvedBy: row.approved_by ? String(row.approved_by) : null,
@@ -733,23 +736,31 @@ function mapActivityLogRow(row: Record<string, unknown>): ActivityLogEntry {
 
 export async function fetchUserProfile(userId: string): Promise<UserProfile> {
   const client = requireClient();
-  const { data, error } = await client
-    .from('profiles')
-    .select(
-      'id, username, email, full_name, phone, role, account_status, is_active, approved_by, approved_at, status_reason, must_change_password, linked_member_id, sessions_revoked_at, created_at, updated_at'
-    )
-    .eq('id', userId)
-    .maybeSingle();
+  const [profileRes, authUserRes] = await Promise.all([
+    client
+      .from('profiles')
+      .select(
+        'id, username, email, full_name, phone, role, account_status, is_active, approved_by, approved_at, status_reason, must_change_password, linked_member_id, sessions_revoked_at, created_at, updated_at'
+      )
+      .eq('id', userId)
+      .maybeSingle(),
+    client.auth.getUser(),
+  ]);
 
-  if (error) {
-    throw new Error(`تعذّر قراءة ملف المستخدم من قاعدة البيانات: ${error.message}`);
+  if (profileRes.error) {
+    throw new Error(`تعذّر قراءة ملف المستخدم من قاعدة البيانات: ${profileRes.error.message}`);
   }
-  if (!data) {
+  if (!profileRes.data) {
     throw new Error(
       'تعذّر التحقق من الجلسة النشطة أو ملف المستخدم (قد تكون الجلسة قد أُنهيت من قِبل مدير النظام). يرجى تسجيل الدخول مجدداً.'
     );
   }
-  return mapProfileRow(data as Record<string, unknown>);
+  const appMeta = authUserRes.data?.user?.app_metadata as Record<string, unknown> | undefined;
+  const row = {
+    ...(profileRes.data as Record<string, unknown>),
+    ...(appMeta?.supervisor_scope ? { supervisor_scope: appMeta.supervisor_scope } : {}),
+  };
+  return mapProfileRow(row);
 }
 
 export async function fetchFundSettings(displayUsername: string): Promise<UserFund> {
@@ -1357,6 +1368,7 @@ export async function adminCreateUser(payload: {
   password: string;
   fullName: string;
   role: UserRole;
+  supervisorScope?: SupervisorScope;
   linkedMemberId?: string | null;
   mustChangePassword?: boolean;
   autoEnrollSubscriber?: boolean;
@@ -1373,6 +1385,7 @@ export async function adminCreateUser(payload: {
 export async function adminUpdateUser(payload: {
   userId: string;
   role: UserRole;
+  supervisorScope?: SupervisorScope;
   accountStatus: AccountStatus;
   fullName: string;
   phone: string;
