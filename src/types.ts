@@ -139,6 +139,34 @@ export interface PaymentAttachment {
   createdAt: string;
 }
 
+export type ReceiptFundType = 'monthly' | 'ramadan';
+export type ReceiptApprovalStatus = 'pending' | 'approved' | 'rejected';
+
+export interface PaymentReceiptSubmission {
+  id: string;
+  attachmentId: string | null;
+  memberId: string;
+  memberName: string;
+  fundType: ReceiptFundType;
+  monthKey: string; // YYYY-MM
+  claimedAmount: number;
+  approvedAmount: number | null;
+  paidDate: string; // YYYY-MM-DD
+  note: string;
+  fileName: string;
+  mimeType: string;
+  fileSize: number;
+  storagePath: string;
+  status: ReceiptApprovalStatus;
+  submittedBy: string;
+  submittedByName: string;
+  submittedAt: string;
+  reviewedBy: string | null;
+  reviewedByName: string | null;
+  reviewedAt: string | null;
+  reviewNote: string;
+}
+
 export interface ActivityLogEntry {
   id: string;
   actorId: string | null;

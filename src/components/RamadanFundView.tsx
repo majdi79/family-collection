@@ -3,22 +3,28 @@ import {
   CalendarPlus,
   CalendarRange,
   Check,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Edit3,
   FileBarChart2,
+  FileCheck2,
   FileSpreadsheet,
   MessageCircle,
   Moon,
   Printer,
   Search,
   SlidersHorizontal,
+  Upload,
   Users,
   X,
+  XCircle,
 } from 'lucide-react';
 import {
   FamilyMember,
   FIELD_LIMITS,
+  PaymentReceiptSubmission,
   PaymentStatus,
   RamadanMemberSetting,
   RamadanPayment,
@@ -77,6 +83,10 @@ interface RamadanFundViewProps {
   onOpenRamadanReport?: () => void;
   onOpenRemainingReport?: () => void;
   onOpenAdvancePayment?: (memberId?: string) => void;
+  onOpenUploadReceipt?: (monthKey?: string) => void;
+  onOpenReviewReceipts?: (submissionId?: string | null) => void;
+  ownMemberId?: string | null;
+  receiptSubmissions?: PaymentReceiptSubmission[];
   onNotify: (msg: string) => void;
 }
 
@@ -106,6 +116,10 @@ export const RamadanFundView: React.FC<RamadanFundViewProps> = ({
   onOpenRamadanReport,
   onOpenRemainingReport,
   onOpenAdvancePayment,
+  onOpenUploadReceipt,
+  onOpenReviewReceipts,
+  ownMemberId = null,
+  receiptSubmissions = [],
   onNotify,
 }) => {
   const currentMonth = getCurrentMonthKey();
@@ -113,6 +127,30 @@ export const RamadanFundView: React.FC<RamadanFundViewProps> = ({
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [busyMemberId, setBusyMemberId] = useState<string | null>(null);
   const [exportingExcel, setExportingExcel] = useState(false);
+
+  const ramadanReceipts = useMemo(
+    () => receiptSubmissions.filter((s) => s.fundType === 'ramadan'),
+    [receiptSubmissions]
+  );
+
+  const pendingRamadanReceiptsCount = useMemo(
+    () => ramadanReceipts.filter((s) => s.status === 'pending').length,
+    [ramadanReceipts]
+  );
+
+  const monthReceiptByMember = useMemo(() => {
+    const map = new Map<string, PaymentReceiptSubmission>();
+    ramadanReceipts.forEach((s) => {
+      if (s.monthKey !== selectedMonth) return;
+      const existing = map.get(s.memberId);
+      if (!existing) {
+        map.set(s.memberId, s);
+      } else if (existing.status !== 'pending' && s.status === 'pending') {
+        map.set(s.memberId, s);
+      }
+    });
+    return map;
+  }, [ramadanReceipts, selectedMonth]);
 
   // Payment editor modal state
   const [editingEntry, setEditingEntry] = useState<ResolvedRamadanEntry | null>(null);
@@ -515,6 +553,35 @@ export const RamadanFundView: React.FC<RamadanFundViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {ownMemberId && onOpenUploadReceipt && (
+              <button
+                type="button"
+                onClick={() => onOpenUploadReceipt(selectedMonth)}
+                className="h-10 px-3.5 bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Upload className="w-4 h-4 shrink-0" />
+                <span>رفع رصيد الدفع (صورة / PDF)</span>
+              </button>
+            )}
+            {canRecordPayments && onOpenReviewReceipts && ramadanReceipts.length > 0 && (
+              <button
+                type="button"
+                onClick={() => onOpenReviewReceipts(null)}
+                className={`h-10 px-3.5 text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap border ${
+                  pendingRamadanReceiptsCount > 0
+                    ? 'bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-950'
+                    : 'bg-white hover:bg-slate-50 border-slate-300 text-slate-700'
+                }`}
+              >
+                <FileCheck2 className="w-4 h-4 shrink-0 text-amber-700" />
+                <span>أرصدة الدفع</span>
+                {pendingRamadanReceiptsCount > 0 && (
+                  <span className="px-1.5 py-0.5 text-[11px] font-mono font-bold rounded-full bg-amber-600 text-white">
+                    {pendingRamadanReceiptsCount}
+                  </span>
+                )}
+              </button>
+            )}
             {canRecordPayments && !isPersonalScopeOnly && members.length > 0 && onOpenAdvancePayment && (
               <button
                 type="button"
@@ -825,6 +892,10 @@ export const RamadanFundView: React.FC<RamadanFundViewProps> = ({
                     selectedMonth,
                     ramadanPayments
                   );
+                  const monthReceipt = monthReceiptByMember.get(entry.member.id);
+                  const isOwnSubscriberRow = Boolean(
+                    ownMemberId && entry.member.id === ownMemberId
+                  );
 
                   return (
                     <tr key={entry.member.id} className="hover:bg-slate-50/70 transition-colors">
@@ -837,6 +908,24 @@ export const RamadanFundView: React.FC<RamadanFundViewProps> = ({
                               مدفوع مقدماً حتى {formatMonthArabic(advanceSummary.latestPaidMonth)}
                             </span>
                           )}
+                          {monthReceipt?.status === 'pending' && (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md bg-amber-50 border border-amber-300 text-amber-900 no-print">
+                              <Clock className="w-3 h-3" />
+                              <span>رصيد بانتظار موافقة المشرف</span>
+                            </span>
+                          )}
+                          {monthReceipt?.status === 'approved' && (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 no-print">
+                              <CheckCircle2 className="w-3 h-3" />
+                              <span>رصيد معتمد</span>
+                            </span>
+                          )}
+                          {monthReceipt?.status === 'rejected' && (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md bg-red-50 border border-red-200 text-red-800 no-print">
+                              <XCircle className="w-3 h-3" />
+                              <span>رصيد مرفوض</span>
+                            </span>
+                          )}
                         </div>
                         <div className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-2">
                           {entry.member.relation && <span>{entry.member.relation}</span>}
@@ -845,6 +934,11 @@ export const RamadanFundView: React.FC<RamadanFundViewProps> = ({
                           )}
                           {entry.note && <span>· {entry.note}</span>}
                         </div>
+                        {monthReceipt?.status === 'rejected' && monthReceipt.reviewNote && (
+                          <div className="text-[11px] text-red-700 mt-0.5 no-print">
+                            سبب الرفض: {monthReceipt.reviewNote}
+                          </div>
+                        )}
                       </td>
 
                       <td
@@ -890,7 +984,35 @@ export const RamadanFundView: React.FC<RamadanFundViewProps> = ({
                       </td>
 
                       <td className="px-5 py-3.5 no-print">
-                        <div className="flex items-center justify-end gap-1.5">
+                        <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                          {canRecordPayments &&
+                            monthReceipt?.status === 'pending' &&
+                            onOpenReviewReceipts && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenReviewReceipts(monthReceipt.id)}
+                                className="h-9 px-3 bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+                              >
+                                <FileCheck2 className="w-3.5 h-3.5" />
+                                <span>مراجعة الرصيد</span>
+                              </button>
+                            )}
+
+                          {isOwnSubscriberRow && onOpenUploadReceipt && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenUploadReceipt(selectedMonth)}
+                              className="h-9 px-3 bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+                            >
+                              <Upload className="w-3.5 h-3.5" />
+                              <span>
+                                {monthReceipt?.status === 'rejected'
+                                  ? 'إعادة رفع الرصيد'
+                                  : 'رفع رصيد الدفع'}
+                              </span>
+                            </button>
+                          )}
+
                           {canRecordPayments && entry.status !== 'paid' && (
                             <button
                               type="button"
@@ -1007,6 +1129,10 @@ export const RamadanFundView: React.FC<RamadanFundViewProps> = ({
                 selectedMonth,
                 ramadanPayments
               );
+              const monthReceipt = monthReceiptByMember.get(entry.member.id);
+              const isOwnSubscriberRow = Boolean(
+                ownMemberId && entry.member.id === ownMemberId
+              );
 
               return (
                 <div key={entry.member.id} className="p-4 space-y-3">
@@ -1031,12 +1157,35 @@ export const RamadanFundView: React.FC<RamadanFundViewProps> = ({
                       {entry.note && (
                         <p className="text-xs text-slate-500 mt-0.5">{entry.note}</p>
                       )}
-                      {advanceSummary.latestPaidMonth && (
-                        <div className="mt-1">
+                      <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                        {advanceSummary.latestPaidMonth && (
                           <span className="inline-block text-[11px] font-semibold px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800">
                             مدفوع مقدماً حتى {formatMonthArabic(advanceSummary.latestPaidMonth)}
                           </span>
-                        </div>
+                        )}
+                        {monthReceipt?.status === 'pending' && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md bg-amber-50 border border-amber-300 text-amber-900">
+                            <Clock className="w-3 h-3" />
+                            <span>رصيد بانتظار موافقة المشرف</span>
+                          </span>
+                        )}
+                        {monthReceipt?.status === 'approved' && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800">
+                            <CheckCircle2 className="w-3 h-3" />
+                            <span>رصيد معتمد</span>
+                          </span>
+                        )}
+                        {monthReceipt?.status === 'rejected' && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md bg-red-50 border border-red-200 text-red-800">
+                            <XCircle className="w-3 h-3" />
+                            <span>رصيد مرفوض</span>
+                          </span>
+                        )}
+                      </div>
+                      {monthReceipt?.status === 'rejected' && monthReceipt.reviewNote && (
+                        <p className="text-[11px] text-red-700 mt-1">
+                          سبب الرفض: {monthReceipt.reviewNote}
+                        </p>
                       )}
                     </div>
 
@@ -1085,8 +1234,38 @@ export const RamadanFundView: React.FC<RamadanFundViewProps> = ({
                     </div>
                   </div>
 
-                  {(canRecordPayments || (canSendReminders && entry.remainingAmount > 0)) && (
+                  {(canRecordPayments ||
+                    (isOwnSubscriberRow && Boolean(onOpenUploadReceipt)) ||
+                    (canSendReminders && entry.remainingAmount > 0)) && (
                     <div className="flex flex-wrap items-center gap-2">
+                      {canRecordPayments &&
+                        monthReceipt?.status === 'pending' &&
+                        onOpenReviewReceipts && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenReviewReceipts(monthReceipt.id)}
+                            className="flex-1 min-w-[135px] min-h-[42px] px-3 bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                          >
+                            <FileCheck2 className="w-4 h-4 shrink-0" />
+                            <span>مراجعة الرصيد</span>
+                          </button>
+                        )}
+
+                      {isOwnSubscriberRow && onOpenUploadReceipt && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenUploadReceipt(selectedMonth)}
+                          className="flex-1 min-w-[140px] min-h-[42px] px-3 bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                        >
+                          <Upload className="w-4 h-4 shrink-0" />
+                          <span>
+                            {monthReceipt?.status === 'rejected'
+                              ? 'إعادة رفع الرصيد'
+                              : 'رفع رصيد الدفع'}
+                          </span>
+                        </button>
+                      )}
+
                       {canRecordPayments && entry.status !== 'paid' && (
                         <button
                           type="button"

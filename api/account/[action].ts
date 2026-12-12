@@ -5,6 +5,8 @@ import {
   handleGetFamilyDirectory,
   handleGetManagementSubscribers,
   handleListRamadanPayments,
+  handleListReceiptSubmissions,
+  handleMutateReceiptSubmission,
   handleSaveRamadanPayment,
   handleUpdateOwnProfile,
 } from '../../lib/supabaseAdmin.js';
@@ -133,6 +135,25 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
     }
     if (req.method === 'POST') {
       const result = await handleSaveRamadanPayment(
+        req.headers.authorization,
+        parseBody(req.body)
+      );
+      res.status(result.status).json(result.body);
+      return;
+    }
+    res.setHeader('Allow', 'GET, POST');
+    res.status(405).json({ error: 'Method not allowed' });
+    return;
+  }
+
+  if (action === 'receipt-submissions') {
+    if (req.method === 'GET') {
+      const result = await handleListReceiptSubmissions(req.headers.authorization);
+      res.status(result.status).json(result.body);
+      return;
+    }
+    if (req.method === 'POST') {
+      const result = await handleMutateReceiptSubmission(
         req.headers.authorization,
         parseBody(req.body)
       );

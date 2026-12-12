@@ -3,14 +3,17 @@ import {
   Activity,
   AlertCircle,
   CheckCircle2,
+  Clock,
   Database,
   Download,
+  FileCheck2,
   FileSpreadsheet,
   HardDriveUpload,
   Paperclip,
   Shield,
   Trash2,
   Upload,
+  XCircle,
 } from 'lucide-react';
 import {
   adminExportBackup,
@@ -24,11 +27,17 @@ import {
   FIELD_LIMITS,
   MonthlyPayment,
   PaymentAttachment,
+  PaymentReceiptSubmission,
   UserFund,
   UserProfile,
 } from '../types';
 import { ROLE_LABELS, RolePermissions } from '../utils/permissions';
-import { sanitizePhoneForWhatsApp } from '../utils/format';
+import {
+  formatAmount,
+  formatMonthArabic,
+  formatShortDateArabic,
+  sanitizePhoneForWhatsApp,
+} from '../utils/format';
 
 const AdminUserManagement = lazy(() =>
   import('./AdminUserManagement').then((m) => ({ default: m.AdminUserManagement }))
@@ -51,6 +60,9 @@ interface OperationsViewProps {
   }) => Promise<void>;
   onDownloadAttachment: (attachment: PaymentAttachment) => Promise<void>;
   onDeleteAttachment: (attachment: PaymentAttachment) => Promise<void>;
+  receiptSubmissions?: PaymentReceiptSubmission[];
+  onOpenUploadReceipt?: () => void;
+  onOpenReviewReceipts?: (submissionId?: string | null) => void;
   onDataMutated: () => Promise<void>;
   onNotify: (msg: string) => void;
 }
@@ -77,6 +89,9 @@ export const OperationsView: React.FC<OperationsViewProps> = ({
   onUploadAttachment,
   onDownloadAttachment,
   onDeleteAttachment,
+  receiptSubmissions = [],
+  onOpenUploadReceipt,
+  onOpenReviewReceipts,
   onDataMutated,
   onNotify,
 }) => {
@@ -404,6 +419,121 @@ export const OperationsView: React.FC<OperationsViewProps> = ({
             onNotify={onNotify}
           />
         </Suspense>
+      )}
+
+      {/* Payment Receipts Submissions & Supervisor Approval Section */}
+      {(onOpenUploadReceipt || onOpenReviewReceipts || receiptSubmissions.length > 0) && (
+        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-base font-bold font-display text-slate-900 flex items-center gap-2">
+                <FileCheck2 className="w-4 h-4 text-teal-700" />
+                <span>
+                  {permissions.isPersonalScopeOnly
+                    ? `أرصدة الدفع المرفوعة للمشرف (${receiptSubmissions.length})`
+                    : `أرصدة الدفع المرفوعة واعتماد المشرف (${receiptSubmissions.length})`}
+                </span>
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {permissions.isPersonalScopeOnly
+                  ? 'ارفع رصيد تحويلك كملف صورة أو PDF ليتحقق منه مشرف الصندوق ويعتمد الدفعة تلقائياً.'
+                  : 'مراجعة أرصدة الدفع المرفوعة من المشتركين (صور أو PDF) واعتمادها أو رفضها مع الملاحظات.'}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {onOpenUploadReceipt && (
+                <button
+                  type="button"
+                  onClick={onOpenUploadReceipt}
+                  className="h-10 px-4 bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Upload className="w-4 h-4" />
+                  <span>رفع رصيد دفع (صورة / PDF)</span>
+                </button>
+              )}
+
+              {onOpenReviewReceipts && (
+                <button
+                  type="button"
+                  onClick={() => onOpenReviewReceipts(null)}
+                  className="h-10 px-4 bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-950 text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <FileCheck2 className="w-4 h-4 text-amber-700" />
+                  <span>
+                    مراجعة واعتماد الأرصدة (
+                    {receiptSubmissions.filter((s) => s.status === 'pending').length} بانتظار الموافقة)
+                  </span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {receiptSubmissions.length === 0 ? (
+            <p className="text-xs text-slate-500 py-3 text-center">
+              لا توجد أرصدة دفع مرفوعة بعد.
+            </p>
+          ) : (
+            <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden max-h-72 overflow-y-auto">
+              {receiptSubmissions.slice(0, 15).map((sub) => (
+                <div
+                  key={sub.id}
+                  className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-semibold text-slate-900">{sub.memberName}</span>
+                      <span className="text-[11px] text-slate-500">
+                        · {sub.fundType === 'ramadan' ? 'صندوق شهر رمضان' : 'صندوق الجمع الشهري'} ·{' '}
+                        {formatMonthArabic(sub.monthKey)}
+                      </span>
+                      <span className="font-mono font-bold text-teal-800" dir="ltr">
+                        {formatAmount(sub.claimedAmount, fund.currency)}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                      {sub.status === 'pending' && (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded">
+                          <Clock className="w-3 h-3" />
+                          <span>بانتظار موافقة المشرف</span>
+                        </span>
+                      )}
+                      {sub.status === 'approved' && (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
+                          <CheckCircle2 className="w-3 h-3" />
+                          <span>
+                            معتمد{sub.reviewedByName ? ` (${sub.reviewedByName})` : ''}
+                          </span>
+                        </span>
+                      )}
+                      {sub.status === 'rejected' && (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-red-800 bg-red-50 border border-red-200 px-2 py-0.5 rounded">
+                          <XCircle className="w-3 h-3" />
+                          <span>مرفوض</span>
+                        </span>
+                      )}
+                      {sub.paidDate && <span>{formatShortDateArabic(sub.paidDate)}</span>}
+                      {sub.reviewNote && (
+                        <span className="text-slate-600">ملاحظة المشرف: {sub.reviewNote}</span>
+                      )}
+                    </div>
+                  </div>
+
+                  {onOpenReviewReceipts && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenReviewReceipts(sub.id)}
+                      className="h-8 px-3 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                    >
+                      <FileCheck2 className="w-3.5 h-3.5 text-teal-700" />
+                      <span>{sub.status === 'pending' ? 'مراجعة واعتماد' : 'عرض التفاصيل'}</span>
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       )}
 
       {/* Attachments & Receipts Archive (Private Storage Bucket) */}

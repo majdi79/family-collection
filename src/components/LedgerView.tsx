@@ -3,17 +3,28 @@ import {
   CalendarPlus,
   CalendarRange,
   Check,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Edit3,
+  FileCheck2,
   FileText,
   HeartHandshake,
   MessageCircle,
   Search,
+  Upload,
   UserCog,
   UserPlus,
+  XCircle,
 } from 'lucide-react';
-import { FamilyMember, MonthlyPayment, PaymentStatus, UserFund } from '../types';
+import {
+  FamilyMember,
+  MonthlyPayment,
+  PaymentReceiptSubmission,
+  PaymentStatus,
+  UserFund,
+} from '../types';
 import {
   addMonths,
   BEREAVEMENT_FUND_NAME,
@@ -46,10 +57,14 @@ interface LedgerViewProps {
   onOpenBereavementReport?: () => void;
   onOpenRemainingReport?: () => void;
   onOpenAdvancePayment?: (memberId?: string) => void;
+  onOpenUploadReceipt?: (monthKey?: string) => void;
+  onOpenReviewReceipts?: (submissionId?: string | null) => void;
   onLogReminder: (entry: ResolvedMonthEntry) => Promise<void>;
   canManageMembers: boolean;
   canRecordPayments: boolean;
   canSendReminders: boolean;
+  ownMemberId?: string | null;
+  receiptSubmissions?: PaymentReceiptSubmission[];
   memberRoleMap?: Record<string, ManagementRoleKey>;
 }
 
@@ -70,10 +85,14 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
   onOpenBereavementReport,
   onOpenRemainingReport,
   onOpenAdvancePayment,
+  onOpenUploadReceipt,
+  onOpenReviewReceipts,
   onLogReminder,
   canManageMembers,
   canRecordPayments,
   canSendReminders,
+  ownMemberId = null,
+  receiptSubmissions = [],
   memberRoleMap = {},
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
@@ -91,6 +110,30 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
     });
     return map;
   }, [payments, selectedMonth]);
+
+  const monthlyReceipts = useMemo(
+    () => receiptSubmissions.filter((s) => s.fundType === 'monthly'),
+    [receiptSubmissions]
+  );
+
+  const pendingMonthlyReceiptsCount = useMemo(
+    () => monthlyReceipts.filter((s) => s.status === 'pending').length,
+    [monthlyReceipts]
+  );
+
+  const monthReceiptByMember = useMemo(() => {
+    const map = new Map<string, PaymentReceiptSubmission>();
+    monthlyReceipts.forEach((s) => {
+      if (s.monthKey !== selectedMonth) return;
+      const existing = map.get(s.memberId);
+      if (!existing) {
+        map.set(s.memberId, s);
+      } else if (existing.status !== 'pending' && s.status === 'pending') {
+        map.set(s.memberId, s);
+      }
+    });
+    return map;
+  }, [monthlyReceipts, selectedMonth]);
 
   const monthEntries = useMemo(() => {
     return members
@@ -197,6 +240,35 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {ownMemberId && onOpenUploadReceipt && (
+            <button
+              type="button"
+              onClick={() => onOpenUploadReceipt(selectedMonth)}
+              className="h-10 px-3.5 bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Upload className="w-4 h-4 shrink-0" />
+              <span>رفع رصيد الدفع (صورة / PDF)</span>
+            </button>
+          )}
+          {canRecordPayments && onOpenReviewReceipts && monthlyReceipts.length > 0 && (
+            <button
+              type="button"
+              onClick={() => onOpenReviewReceipts(null)}
+              className={`h-10 px-3.5 text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer border ${
+                pendingMonthlyReceiptsCount > 0
+                  ? 'bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-950'
+                  : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-700'
+              }`}
+            >
+              <FileCheck2 className="w-4 h-4 shrink-0 text-amber-700" />
+              <span>أرصدة الدفع</span>
+              {pendingMonthlyReceiptsCount > 0 && (
+                <span className="px-1.5 py-0.5 text-[11px] font-mono font-bold rounded-full bg-amber-600 text-white">
+                  {pendingMonthlyReceiptsCount}
+                </span>
+              )}
+            </button>
+          )}
           {canRecordPayments && onOpenAdvancePayment && members.length > 0 && (
             <button
               type="button"
@@ -228,6 +300,27 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
           />
         </div>
       </div>
+
+      {/* Pending Subscriber Receipts Alert Banner for Supervisors */}
+      {canRecordPayments && pendingMonthlyReceiptsCount > 0 && onOpenReviewReceipts && (
+        <div className="bg-amber-50 border border-amber-300 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 no-print">
+          <div className="flex items-center gap-2.5 text-xs sm:text-sm text-amber-950">
+            <Clock className="w-4 h-4 text-amber-700 shrink-0" />
+            <span>
+              يوجد <strong>{pendingMonthlyReceiptsCount}</strong> رصيد دفع مرفوع من المشتركين لـ (
+              {fund.fundName}) بانتظار المراجعة والموافقة.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => onOpenReviewReceipts(null)}
+            className="h-9 px-3.5 bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+          >
+            <FileCheck2 className="w-3.5 h-3.5" />
+            <span>مراجعة واعتماد الأرصدة</span>
+          </button>
+        </div>
+      )}
 
       {/* 4-Column Flat KPI Summary Strip */}
       <div className="bg-white border border-slate-200 rounded-xl grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 divide-x divide-x-reverse divide-slate-200 overflow-hidden">
@@ -460,6 +553,10 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                         selectedMonth,
                         payments
                       );
+                      const monthReceipt = monthReceiptByMember.get(entry.member.id);
+                      const isOwnSubscriberRow = Boolean(
+                        ownMemberId && entry.member.id === ownMemberId
+                      );
 
                       return (
                         <tr key={entry.member.id} className="hover:bg-slate-50/80 transition-colors">
@@ -479,6 +576,24 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                                     مدفوع مقدماً حتى {formatMonthArabic(advanceSummary.latestPaidMonth)}
                                   </span>
                                 )}
+                                {monthReceipt?.status === 'pending' && (
+                                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md bg-amber-50 border border-amber-300 text-amber-900">
+                                    <Clock className="w-3 h-3" />
+                                    <span>رصيد بانتظار موافقة المشرف</span>
+                                  </span>
+                                )}
+                                {monthReceipt?.status === 'approved' && (
+                                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800">
+                                    <CheckCircle2 className="w-3 h-3" />
+                                    <span>رصيد معتمد</span>
+                                  </span>
+                                )}
+                                {monthReceipt?.status === 'rejected' && (
+                                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md bg-red-50 border border-red-200 text-red-800">
+                                    <XCircle className="w-3 h-3" />
+                                    <span>رصيد مرفوض</span>
+                                  </span>
+                                )}
                               </div>
                               <div className="text-xs text-slate-500 mt-0.5">
                                 {[
@@ -489,6 +604,11 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                                   .filter(Boolean)
                                   .join(' · ') || 'اشتراك شهري'}
                               </div>
+                              {monthReceipt?.status === 'rejected' && monthReceipt.reviewNote && (
+                                <div className="text-[11px] text-red-700 mt-0.5">
+                                  سبب الرفض: {monthReceipt.reviewNote}
+                                </div>
+                              )}
                             </button>
                           </td>
 
@@ -524,7 +644,35 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                           </td>
 
                           <td className="px-5 py-3.5">
-                            <div className="flex items-center justify-end gap-1.5">
+                            <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                              {canRecordPayments &&
+                                monthReceipt?.status === 'pending' &&
+                                onOpenReviewReceipts && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenReviewReceipts(monthReceipt.id)}
+                                    className="h-9 px-3 bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
+                                  >
+                                    <FileCheck2 className="w-3.5 h-3.5" />
+                                    <span>مراجعة الرصيد</span>
+                                  </button>
+                                )}
+
+                              {isOwnSubscriberRow && onOpenUploadReceipt && (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenUploadReceipt(selectedMonth)}
+                                  className="h-9 px-3 bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
+                                >
+                                  <Upload className="w-3.5 h-3.5" />
+                                  <span>
+                                    {monthReceipt?.status === 'rejected'
+                                      ? 'إعادة رفع الرصيد'
+                                      : 'رفع رصيد الدفع'}
+                                  </span>
+                                </button>
+                              )}
+
                               {canRecordPayments && entry.status !== 'paid' && (
                                 <button
                                   type="button"
@@ -626,6 +774,10 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                     selectedMonth,
                     payments
                   );
+                  const monthReceipt = monthReceiptByMember.get(entry.member.id);
+                  const isOwnSubscriberRow = Boolean(
+                    ownMemberId && entry.member.id === ownMemberId
+                  );
 
                   return (
                     <div key={entry.member.id} className="p-4 space-y-3">
@@ -656,11 +808,34 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                             {entry.member.relation ? ` · ${entry.member.relation}` : ''}
                             {entry.note ? ` · ${entry.note}` : ''}
                           </div>
-                          {advanceSummary.latestPaidMonth && (
-                            <div className="mt-1">
+                          <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                            {advanceSummary.latestPaidMonth && (
                               <span className="inline-block text-[11px] font-semibold px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800">
                                 مدفوع مقدماً حتى {formatMonthArabic(advanceSummary.latestPaidMonth)}
                               </span>
+                            )}
+                            {monthReceipt?.status === 'pending' && (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md bg-amber-50 border border-amber-300 text-amber-900">
+                                <Clock className="w-3 h-3" />
+                                <span>رصيد بانتظار موافقة المشرف</span>
+                              </span>
+                            )}
+                            {monthReceipt?.status === 'approved' && (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800">
+                                <CheckCircle2 className="w-3 h-3" />
+                                <span>رصيد معتمد</span>
+                              </span>
+                            )}
+                            {monthReceipt?.status === 'rejected' && (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md bg-red-50 border border-red-200 text-red-800">
+                                <XCircle className="w-3 h-3" />
+                                <span>رصيد مرفوض</span>
+                              </span>
+                            )}
+                          </div>
+                          {monthReceipt?.status === 'rejected' && monthReceipt.reviewNote && (
+                            <div className="text-[11px] text-red-700 mt-1">
+                              سبب الرفض: {monthReceipt.reviewNote}
                             </div>
                           )}
                         </button>
@@ -677,6 +852,34 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
 
                       <div className="space-y-2">
                         <div className="flex flex-wrap items-center gap-2">
+                          {canRecordPayments &&
+                            monthReceipt?.status === 'pending' &&
+                            onOpenReviewReceipts && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenReviewReceipts(monthReceipt.id)}
+                                className="flex-1 min-w-[135px] min-h-[44px] px-3 bg-amber-600 active:bg-amber-700 text-white text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                              >
+                                <FileCheck2 className="w-4 h-4 shrink-0" />
+                                <span>مراجعة الرصيد</span>
+                              </button>
+                            )}
+
+                          {isOwnSubscriberRow && onOpenUploadReceipt && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenUploadReceipt(selectedMonth)}
+                              className="flex-1 min-w-[140px] min-h-[44px] px-3 bg-teal-700 active:bg-teal-800 text-white text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                            >
+                              <Upload className="w-4 h-4 shrink-0" />
+                              <span>
+                                {monthReceipt?.status === 'rejected'
+                                  ? 'إعادة رفع الرصيد'
+                                  : 'رفع رصيد الدفع'}
+                              </span>
+                            </button>
+                          )}
+
                           {canRecordPayments && entry.status !== 'paid' && (
                             <button
                               type="button"

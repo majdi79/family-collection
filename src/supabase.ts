@@ -10,9 +10,11 @@ import {
   MonthlyPayment,
   PasswordRecoveryRequest,
   PaymentAttachment,
+  PaymentReceiptSubmission,
   PaymentStatus,
   RamadanMemberSetting,
   RamadanPayment,
+  ReceiptFundType,
   SupervisorScope,
   UserFund,
   UserProfile,
@@ -1903,4 +1905,154 @@ export async function saveRamadanMemberSettings(
     }
   );
   return Array.isArray(res.memberSettings) ? res.memberSettings : [];
+}
+
+// ============================================================================
+// Subscriber Payment Receipt Submissions (Image / PDF) & Supervisor Approval
+// ============================================================================
+
+export async function fetchReceiptSubmissions(): Promise<PaymentReceiptSubmission[]> {
+  try {
+    const res = await callAuthenticatedApi<{ submissions?: PaymentReceiptSubmission[] }>(
+      '/api/account/receipt-submissions',
+      { method: 'GET' }
+    );
+    return Array.isArray(res.submissions) ? res.submissions : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function submitPaymentReceipt(params: {
+  file: File;
+  fundType: ReceiptFundType;
+  monthKey: string;
+  claimedAmount: number;
+  paidDate: string;
+  note?: string;
+  memberId?: string | null;
+}): Promise<PaymentReceiptSubmission> {
+  const client = requireClient();
+
+  if (!ALLOWED_ATTACHMENT_MIME_TYPES.has(params.file.type)) {
+    throw new Error('نوع الملف غير مدعوم. يُسمح فقط بصور (JPG، PNG، WEBP) أو ملف PDF.');
+  }
+  if (params.file.size <= 0 || params.file.size > FIELD_LIMITS.MAX_ATTACHMENT_BYTES) {
+    throw new Error('حجم ملف الرصيد يجب ألا يتجاوز 10 ميجابايت.');
+  }
+
+  const prep = await callAuthenticatedApi<{
+    submissionId?: string;
+    memberId?: string;
+    storagePath?: string;
+    uploadToken?: string;
+  }>('/api/account/receipt-submissions', {
+    method: 'POST',
+    body: {
+      mode: 'prepare-upload',
+      fundType: params.fundType,
+      monthKey: params.monthKey,
+      mimeType: params.file.type,
+      fileSize: params.file.size,
+      fileName: params.file.name,
+      memberId: params.memberId ?? null,
+    },
+  });
+
+  if (!prep.submissionId || !prep.storagePath || !prep.uploadToken) {
+    throw new Error('تعذّر تجهيز رفع ملف الرصيد إلى المخزن السحابي.');
+  }
+
+  const { error: uploadErr } = await client.storage
+    .from(STORAGE_BUCKET)
+    .uploadToSignedUrl(prep.storagePath, prep.uploadToken, params.file, {
+      contentType: params.file.type,
+    });
+
+  if (uploadErr) {
+    throw new Error(`تعذّر رفع ملف الرصيد: ${uploadErr.message}`);
+  }
+
+  const confirmed = await callAuthenticatedApi<{ submission?: PaymentReceiptSubmission }>(
+    '/api/account/receipt-submissions',
+    {
+      method: 'POST',
+      body: {
+        mode: 'confirm-upload',
+        submissionId: prep.submissionId,
+        storagePath: prep.storagePath,
+        fundType: params.fundType,
+        monthKey: params.monthKey,
+        mimeType: params.file.type,
+        fileSize: params.file.size,
+        fileName: params.file.name,
+        claimedAmount: params.claimedAmount,
+        paidDate: params.paidDate,
+        note: params.note || '',
+        memberId: prep.memberId ?? params.memberId ?? null,
+      },
+    }
+  );
+
+  if (!confirmed.submission) {
+    throw new Error('تعذّر تأكيد حفظ رصيد الدفع.');
+  }
+  return confirmed.submission;
+}
+
+export async function fetchReceiptSignedUrl(submissionId: string): Promise<{
+  signedUrl: string;
+  mimeType: string;
+  fileName: string;
+}> {
+  const res = await callAuthenticatedApi<{
+    signedUrl?: string;
+    mimeType?: string;
+    fileName?: string;
+  }>('/api/account/receipt-submissions', {
+    method: 'POST',
+    body: {
+      mode: 'signed-url',
+      submissionId,
+    },
+  });
+
+  if (!res.signedUrl) {
+    throw new Error('تعذّر إنشاء رابط عرض ملف الرصيد.');
+  }
+  return {
+    signedUrl: res.signedUrl,
+    mimeType: res.mimeType || 'application/pdf',
+    fileName: res.fileName || 'receipt',
+  };
+}
+
+export async function reviewPaymentReceipt(params: {
+  submissionId: string;
+  decision: 'approved' | 'rejected';
+  approvedAmount?: number;
+  addToExisting?: boolean;
+  paidDate?: string;
+  reviewNote?: string;
+}): Promise<PaymentReceiptSubmission> {
+  const res = await callAuthenticatedApi<{ submission?: PaymentReceiptSubmission }>(
+    '/api/account/receipt-submissions',
+    {
+      method: 'POST',
+      body: {
+        mode: 'review',
+        submissionId: params.submissionId,
+        decision: params.decision,
+        approvedAmount: params.approvedAmount,
+        addToExisting: Boolean(params.addToExisting),
+        paidDate: params.paidDate,
+        reviewNote: params.reviewNote || '',
+      },
+    }
+  );
+
+  if (!res.submission) {
+    throw new Error('تعذّر حفظ قرار مراجعة الرصيد.');
+  }
+  return res.submission;
 }

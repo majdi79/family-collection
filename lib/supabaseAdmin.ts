@@ -4170,3 +4170,775 @@ export async function handleMigrateLocalData(
     logAction: 'migrate',
   });
 }
+
+// ============================================================================
+// SUBSCRIBER PAYMENT RECEIPTS (IMAGE / PDF) & SUPERVISOR APPROVAL WORKFLOW
+// ============================================================================
+
+const RECEIPT_STORAGE_BUCKET = 'fund-attachments';
+const MAX_RECEIPT_BYTES = 10 * 1024 * 1024;
+const ALLOWED_RECEIPT_MIME_EXT: Record<string, string> = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+  'application/pdf': 'pdf',
+};
+
+type ServerReceiptFundType = 'monthly' | 'ramadan';
+type ServerReceiptStatus = 'pending' | 'approved' | 'rejected';
+
+interface ServerReceiptSubmission {
+  id: string;
+  attachmentId: string | null;
+  memberId: string;
+  memberName: string;
+  fundType: ServerReceiptFundType;
+  monthKey: string;
+  claimedAmount: number;
+  approvedAmount: number | null;
+  paidDate: string;
+  note: string;
+  fileName: string;
+  mimeType: string;
+  fileSize: number;
+  storagePath: string;
+  status: ServerReceiptStatus;
+  submittedBy: string;
+  submittedByName: string;
+  submittedAt: string;
+  reviewedBy: string | null;
+  reviewedByName: string | null;
+  reviewedAt: string | null;
+  reviewNote: string;
+}
+
+function getTodayIsoDateServer(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function mapLogRowToReceiptSubmission(
+  row: Record<string, unknown>
+): ServerReceiptSubmission | null {
+  const meta =
+    row.metadata && typeof row.metadata === 'object' && !Array.isArray(row.metadata)
+      ? (row.metadata as Record<string, unknown>)
+      : null;
+  if (!meta) return null;
+
+  const id =
+    typeof row.entity_id === 'string' && UUID_RE.test(row.entity_id)
+      ? row.entity_id
+      : typeof meta.id === 'string' && UUID_RE.test(meta.id)
+        ? meta.id
+        : '';
+  const memberId =
+    typeof meta.memberId === 'string' && UUID_RE.test(meta.memberId) ? meta.memberId : '';
+  const monthKey =
+    typeof meta.monthKey === 'string' && MONTH_KEY_RE.test(meta.monthKey) ? meta.monthKey : '';
+  const storagePath = typeof meta.storagePath === 'string' ? meta.storagePath.trim() : '';
+
+  if (!id || !memberId || !monthKey || !storagePath) return null;
+
+  const fundType: ServerReceiptFundType = meta.fundType === 'ramadan' ? 'ramadan' : 'monthly';
+  const rawStatus = String(meta.status || 'pending');
+  const status: ServerReceiptStatus =
+    rawStatus === 'approved' || rawStatus === 'rejected' ? rawStatus : 'pending';
+  const claimedRaw = Number(meta.claimedAmount ?? 0);
+  const claimedAmount =
+    Number.isFinite(claimedRaw) && claimedRaw >= 0 ? Math.round(claimedRaw * 1000) / 1000 : 0;
+  const approvedRaw =
+    meta.approvedAmount === null || meta.approvedAmount === undefined
+      ? null
+      : Number(meta.approvedAmount);
+  const approvedAmount =
+    approvedRaw !== null && Number.isFinite(approvedRaw) && approvedRaw >= 0
+      ? Math.round(approvedRaw * 1000) / 1000
+      : null;
+
+  return {
+    id,
+    attachmentId:
+      typeof meta.attachmentId === 'string' && UUID_RE.test(meta.attachmentId)
+        ? meta.attachmentId
+        : null,
+    memberId,
+    memberName: sanitizeText(meta.memberName, 80) || 'مشترك',
+    fundType,
+    monthKey,
+    claimedAmount,
+    approvedAmount,
+    paidDate:
+      typeof meta.paidDate === 'string' && DATE_STR_RE.test(meta.paidDate) ? meta.paidDate : '',
+    note: sanitizeText(meta.note, 160),
+    fileName: sanitizeText(meta.fileName, 255) || 'receipt',
+    mimeType:
+      typeof meta.mimeType === 'string' && ALLOWED_RECEIPT_MIME_EXT[meta.mimeType]
+        ? meta.mimeType
+        : 'application/pdf',
+    fileSize: Math.max(0, Number(meta.fileSize || 0)),
+    storagePath,
+    status,
+    submittedBy: typeof meta.submittedBy === 'string' ? meta.submittedBy : '',
+    submittedByName: sanitizeText(meta.submittedByName, 80) || 'مشترك',
+    submittedAt:
+      typeof meta.submittedAt === 'string' && meta.submittedAt
+        ? meta.submittedAt
+        : String(row.created_at || new Date().toISOString()),
+    reviewedBy: typeof meta.reviewedBy === 'string' && meta.reviewedBy ? meta.reviewedBy : null,
+    reviewedByName:
+      typeof meta.reviewedByName === 'string' && meta.reviewedByName
+        ? sanitizeText(meta.reviewedByName, 80)
+        : null,
+    reviewedAt: typeof meta.reviewedAt === 'string' && meta.reviewedAt ? meta.reviewedAt : null,
+    reviewNote: sanitizeText(meta.reviewNote, 160),
+  };
+}
+
+async function loadLatestReceiptSubmissionsInternal(
+  adminClient: SupabaseClient
+): Promise<{ submissions: ServerReceiptSubmission[]; error: string | null }> {
+  const { data, error } = await adminClient
+    .from('activity_logs')
+    .select('id, entity_id, metadata, created_at')
+    .eq('entity_type', 'payment_receipt')
+    .order('created_at', { ascending: false })
+    .limit(3000);
+
+  if (error) {
+    return { submissions: [], error: error.message };
+  }
+
+  const latestById = new Map<string, ServerReceiptSubmission>();
+  for (const row of data ?? []) {
+    const parsed = mapLogRowToReceiptSubmission(row as Record<string, unknown>);
+    if (!parsed) continue;
+    if (!latestById.has(parsed.id)) {
+      latestById.set(parsed.id, parsed);
+    }
+  }
+
+  const submissions = Array.from(latestById.values()).sort((a, b) =>
+    b.submittedAt.localeCompare(a.submittedAt)
+  );
+  return { submissions, error: null };
+}
+
+export async function handleListReceiptSubmissions(
+  authHeader: string | string[] | undefined
+): Promise<ApiResult> {
+  const auth = await authenticateRequest(authHeader, ['admin', 'supervisor', 'viewer', 'member']);
+  if ('failure' in auth) return auth.failure;
+
+  const isMemberOnly = auth.actor.role === 'member';
+  const linkedMemberId =
+    typeof auth.actor.linked_member_id === 'string' && UUID_RE.test(auth.actor.linked_member_id)
+      ? auth.actor.linked_member_id
+      : null;
+
+  if (isMemberOnly && !linkedMemberId) {
+    return { status: 200, body: { submissions: [] } };
+  }
+
+  const { submissions, error } = await loadLatestReceiptSubmissionsInternal(auth.adminClient);
+  if (error) {
+    return {
+      status: 500,
+      body: { error: `تعذّر تحميل سجل أرصدة الدفع: ${error}` },
+    };
+  }
+
+  const scoped = isMemberOnly
+    ? submissions.filter((s) => s.memberId === linkedMemberId)
+    : submissions;
+
+  return {
+    status: 200,
+    body: { submissions: scoped },
+  };
+}
+
+export async function handleMutateReceiptSubmission(
+  authHeader: string | string[] | undefined,
+  body: Record<string, unknown>
+): Promise<ApiResult> {
+  const mode = typeof body.mode === 'string' ? body.mode.trim() : '';
+
+  // --------------------------------------------------------------------------
+  // MODE 1: Generate short-lived signed read URL to preview/download receipt
+  // --------------------------------------------------------------------------
+  if (mode === 'signed-url') {
+    const auth = await authenticateRequest(authHeader, ['admin', 'supervisor', 'viewer', 'member']);
+    if ('failure' in auth) return auth.failure;
+
+    const submissionId = typeof body.submissionId === 'string' ? body.submissionId.trim() : '';
+    if (!UUID_RE.test(submissionId)) {
+      return { status: 400, body: { error: 'معرّف ملف الرصيد غير صالح.' } };
+    }
+
+    const { submissions, error } = await loadLatestReceiptSubmissionsInternal(auth.adminClient);
+    if (error) {
+      return { status: 500, body: { error: 'تعذّر التحقق من ملف الرصيد.' } };
+    }
+
+    const target = submissions.find((s) => s.id === submissionId);
+    if (!target) {
+      return { status: 404, body: { error: 'لم يتم العثور على ملف الرصيد المطلوب.' } };
+    }
+
+    if (auth.actor.role === 'member') {
+      if (!auth.actor.linked_member_id || auth.actor.linked_member_id !== target.memberId) {
+        return { status: 403, body: { error: 'لا تملك صلاحية عرض هذا الرصيد.' } };
+      }
+    }
+
+    const { data: signed, error: signErr } = await auth.adminClient.storage
+      .from(RECEIPT_STORAGE_BUCKET)
+      .createSignedUrl(target.storagePath, 300);
+
+    if (signErr || !signed?.signedUrl) {
+      return {
+        status: 500,
+        body: { error: 'تعذّر إنشاء رابط عرض ملف الرصيد. يرجى المحاولة مجدداً.' },
+      };
+    }
+
+    return {
+      status: 200,
+      body: {
+        signedUrl: signed.signedUrl,
+        mimeType: target.mimeType,
+        fileName: target.fileName,
+      },
+    };
+  }
+
+  // --------------------------------------------------------------------------
+  // MODE 2 & 3: Prepare signed upload URL & confirm receipt upload
+  // --------------------------------------------------------------------------
+  if (mode === 'prepare-upload' || mode === 'confirm-upload') {
+    const auth = await authenticateRequest(authHeader, ['admin', 'supervisor', 'member']);
+    if ('failure' in auth) return auth.failure;
+
+    const fundType: ServerReceiptFundType =
+      body.fundType === 'ramadan' ? 'ramadan' : body.fundType === 'monthly' ? 'monthly' : 'monthly';
+    if (body.fundType !== 'monthly' && body.fundType !== 'ramadan') {
+      return { status: 400, body: { error: 'يرجى تحديد الصندوق (الشهري أو شهر رمضان).' } };
+    }
+
+    const monthKey = typeof body.monthKey === 'string' ? body.monthKey.trim() : '';
+    if (!MONTH_KEY_RE.test(monthKey)) {
+      return { status: 400, body: { error: 'صيغة الشهر غير صالحة.' } };
+    }
+
+    const mimeType = typeof body.mimeType === 'string' ? body.mimeType.trim().toLowerCase() : '';
+    const ext = ALLOWED_RECEIPT_MIME_EXT[mimeType];
+    if (!ext) {
+      return {
+        status: 400,
+        body: { error: 'نوع الملف غير مدعوم. يُسمح فقط بصور (JPG، PNG، WEBP) أو ملف PDF.' },
+      };
+    }
+
+    const fileSize = Number(body.fileSize ?? 0);
+    if (!Number.isFinite(fileSize) || fileSize <= 0 || fileSize > MAX_RECEIPT_BYTES) {
+      return {
+        status: 400,
+        body: { error: 'حجم ملف الرصيد يجب ألا يتجاوز 10 ميجابايت.' },
+      };
+    }
+
+    const actorLinkedId =
+      typeof auth.actor.linked_member_id === 'string' && UUID_RE.test(auth.actor.linked_member_id)
+        ? auth.actor.linked_member_id
+        : null;
+    const requestedMemberId =
+      typeof body.memberId === 'string' && UUID_RE.test(body.memberId.trim())
+        ? body.memberId.trim()
+        : null;
+
+    let targetMemberId: string | null = null;
+    if (auth.actor.role === 'member') {
+      if (!actorLinkedId) {
+        return {
+          status: 403,
+          body: {
+            error:
+              'حسابك غير مربوط بعد بسجلك العائلي. تواصل مع مدير النظام لربط حسابك قبل رفع رصيد الدفع.',
+          },
+        };
+      }
+      if (requestedMemberId && requestedMemberId !== actorLinkedId) {
+        return { status: 403, body: { error: 'يمكنك رفع رصيد الدفع لسجلك الشخصي فقط.' } };
+      }
+      targetMemberId = actorLinkedId;
+    } else {
+      targetMemberId = requestedMemberId || actorLinkedId;
+      if (!targetMemberId) {
+        return { status: 400, body: { error: 'يرجى تحديد المشترك المرتبط برصيد الدفع.' } };
+      }
+      if (targetMemberId !== actorLinkedId && !hasServerFundSupervision(auth.actor, fundType)) {
+        return {
+          status: 403,
+          body: { error: 'لا تملك صلاحية رفع رصيد دفع بالنيابة عن مشترك في هذا الصندوق.' },
+        };
+      }
+    }
+
+    const { data: memberRow, error: memberErr } = await auth.adminClient
+      .from('family_members')
+      .select('id, name')
+      .eq('id', targetMemberId)
+      .maybeSingle();
+
+    if (memberErr || !memberRow) {
+      return { status: 404, body: { error: 'لم يتم العثور على سجل المشترك.' } };
+    }
+
+    if (mode === 'prepare-upload') {
+      // Ensure private bucket exists gracefully
+      try {
+        await auth.adminClient.storage.createBucket(RECEIPT_STORAGE_BUCKET, {
+          public: false,
+          fileSizeLimit: MAX_RECEIPT_BYTES,
+          allowedMimeTypes: Object.keys(ALLOWED_RECEIPT_MIME_EXT),
+        });
+      } catch {
+        // Already exists
+      }
+
+      const submissionId = crypto.randomUUID();
+      const storagePath = `receipts/${fundType}/${monthKey}/${targetMemberId}/${submissionId}.${ext}`;
+
+      const { data: signedUpload, error: uploadUrlErr } = await auth.adminClient.storage
+        .from(RECEIPT_STORAGE_BUCKET)
+        .createSignedUploadUrl(storagePath);
+
+      if (uploadUrlErr || !signedUpload?.token) {
+        return {
+          status: 500,
+          body: {
+            error: `تعذّر تجهيز رفع ملف الرصيد: ${uploadUrlErr?.message || 'خدمة التخزين غير متاحة'}`,
+          },
+        };
+      }
+
+      return {
+        status: 200,
+        body: {
+          submissionId,
+          memberId: targetMemberId,
+          storagePath,
+          uploadToken: signedUpload.token,
+        },
+      };
+    }
+
+    // mode === 'confirm-upload'
+    const submissionId = typeof body.submissionId === 'string' ? body.submissionId.trim() : '';
+    if (!UUID_RE.test(submissionId)) {
+      return { status: 400, body: { error: 'معرّف عملية رفع الرصيد غير صالح.' } };
+    }
+
+    const expectedStoragePath = `receipts/${fundType}/${monthKey}/${targetMemberId}/${submissionId}.${ext}`;
+    const providedStoragePath = typeof body.storagePath === 'string' ? body.storagePath.trim() : '';
+    if (providedStoragePath !== expectedStoragePath) {
+      return { status: 400, body: { error: 'مسار ملف الرصيد المرفوع غير صالح.' } };
+    }
+
+    const claimedRaw = Number(body.claimedAmount ?? 0);
+    if (!Number.isFinite(claimedRaw) || claimedRaw <= 0 || claimedRaw > 1000000) {
+      return { status: 400, body: { error: 'يرجى إدخال مبلغ دفع صالح أكبر من صفر.' } };
+    }
+    const claimedAmount = Math.round(claimedRaw * 1000) / 1000;
+
+    const rawPaidDate =
+      typeof body.paidDate === 'string' && body.paidDate.trim()
+        ? body.paidDate.trim()
+        : getTodayIsoDateServer();
+    if (!DATE_STR_RE.test(rawPaidDate)) {
+      return { status: 400, body: { error: 'صيغة تاريخ الدفع غير صالحة.' } };
+    }
+
+    // Verify object was genuinely uploaded to Storage
+    const { data: verifySigned, error: verifyErr } = await auth.adminClient.storage
+      .from(RECEIPT_STORAGE_BUCKET)
+      .createSignedUrl(expectedStoragePath, 60);
+
+    if (verifyErr || !verifySigned?.signedUrl) {
+      return {
+        status: 400,
+        body: { error: 'لم يتم العثور على الملف المرفوع في المخزن السحابي. يرجى إعادة المحاولة.' },
+      };
+    }
+
+    const memberName = sanitizeText(memberRow.name, 80) || 'مشترك';
+    const safeFileName = sanitizeText(body.fileName, 255) || `receipt.${ext}`;
+    const note = sanitizeText(body.note, 160);
+    const fundLabel =
+      fundType === 'ramadan' ? 'صندوق الجمع لشهر رمضان' : 'صندوق الجمع الشهري';
+    const attachmentTitle =
+      `رصيد دفع (${fundLabel} - ${monthKey}) — ${memberName}`.slice(0, 140);
+
+    let attachmentId: string | null = null;
+    const { data: insertedAtt } = await auth.adminClient
+      .from('payment_attachments')
+      .insert({
+        member_id: targetMemberId,
+        payment_id: null,
+        month_key: monthKey,
+        title: attachmentTitle,
+        file_name: safeFileName,
+        mime_type: mimeType,
+        file_size: Math.round(fileSize),
+        storage_path: expectedStoragePath,
+        uploaded_by: auth.actor.id,
+      })
+      .select('id')
+      .maybeSingle();
+
+    if (insertedAtt && typeof insertedAtt.id === 'string') {
+      attachmentId = insertedAtt.id;
+    }
+
+    const nowIso = new Date().toISOString();
+    const submittedByName =
+      sanitizeText(auth.actor.full_name, 80) || auth.actor.username || memberName;
+
+    const submission: ServerReceiptSubmission = {
+      id: submissionId,
+      attachmentId,
+      memberId: targetMemberId,
+      memberName,
+      fundType,
+      monthKey,
+      claimedAmount,
+      approvedAmount: null,
+      paidDate: rawPaidDate,
+      note,
+      fileName: safeFileName,
+      mimeType,
+      fileSize: Math.round(fileSize),
+      storagePath: expectedStoragePath,
+      status: 'pending',
+      submittedBy: auth.actor.id,
+      submittedByName,
+      submittedAt: nowIso,
+      reviewedBy: null,
+      reviewedByName: null,
+      reviewedAt: null,
+      reviewNote: '',
+    };
+
+    const { error: logErr } = await auth.adminClient.from('activity_logs').insert({
+      actor_id: auth.actor.id,
+      actor_name: submittedByName,
+      actor_role: auth.actor.role,
+      action: 'create',
+      entity_type: 'payment_receipt',
+      entity_id: submissionId,
+      summary: `رفع رصيد دفع بانتظار موافقة المشرف (${fundLabel} - ${monthKey}): ${memberName} (${claimedAmount} د.ب)`,
+      metadata: submission,
+    });
+
+    if (logErr) {
+      return {
+        status: 500,
+        body: { error: `تعذّر تسجيل طلب مراجعة الرصيد: ${logErr.message}` },
+      };
+    }
+
+    return {
+      status: 201,
+      body: { submission },
+    };
+  }
+
+  // --------------------------------------------------------------------------
+  // MODE 4: Supervisor / Admin Approval or Rejection of Uploaded Receipt
+  // --------------------------------------------------------------------------
+  if (mode === 'review') {
+    const auth = await authenticateRequest(authHeader, ['admin', 'supervisor']);
+    if ('failure' in auth) return auth.failure;
+
+    const submissionId = typeof body.submissionId === 'string' ? body.submissionId.trim() : '';
+    if (!UUID_RE.test(submissionId)) {
+      return { status: 400, body: { error: 'معرّف رصيد الدفع غير صالح.' } };
+    }
+
+    const decision =
+      body.decision === 'approved'
+        ? 'approved'
+        : body.decision === 'rejected'
+          ? 'rejected'
+          : null;
+    if (!decision) {
+      return { status: 400, body: { error: 'يرجى تحديد قرار المراجعة (موافقة أو رفض).' } };
+    }
+
+    const { submissions, error } = await loadLatestReceiptSubmissionsInternal(auth.adminClient);
+    if (error) {
+      return { status: 500, body: { error: 'تعذّر قراءة بيانات رصيد الدفع.' } };
+    }
+
+    const existing = submissions.find((s) => s.id === submissionId);
+    if (!existing) {
+      return { status: 404, body: { error: 'لم يتم العثور على رصيد الدفع المطلوب.' } };
+    }
+
+    if (!hasServerFundSupervision(auth.actor, existing.fundType)) {
+      const targetLabel =
+        existing.fundType === 'ramadan' ? 'صندوق الجمع لشهر رمضان' : 'صندوق الجمع الشهري';
+      return {
+        status: 403,
+        body: {
+          error: `صلاحية الإشراف الخاصة بك لا تشمل اعتماد أرصدة الدفع في ${targetLabel}.`,
+        },
+      };
+    }
+
+    const reviewNote = sanitizeText(body.reviewNote, 160);
+    const addToExisting = Boolean(body.addToExisting);
+    const rawPaidDate =
+      typeof body.paidDate === 'string' && body.paidDate.trim()
+        ? body.paidDate.trim()
+        : existing.paidDate || getTodayIsoDateServer();
+    if (!DATE_STR_RE.test(rawPaidDate)) {
+      return { status: 400, body: { error: 'صيغة تاريخ الدفع غير صالحة.' } };
+    }
+
+    let approvedAmount: number | null = null;
+
+    if (decision === 'approved') {
+      const amtRaw =
+        body.approvedAmount !== undefined && body.approvedAmount !== null
+          ? Number(body.approvedAmount)
+          : existing.claimedAmount;
+      if (!Number.isFinite(amtRaw) || amtRaw <= 0 || amtRaw > 1000000) {
+        return { status: 400, body: { error: 'يرجى إدخال مبلغ معتمد صالح أكبر من صفر.' } };
+      }
+      approvedAmount = Math.round(amtRaw * 1000) / 1000;
+
+      const { data: memberRow, error: memberErr } = await auth.adminClient
+        .from('family_members')
+        .select('id, name, monthly_amount')
+        .eq('id', existing.memberId)
+        .maybeSingle();
+
+      if (memberErr || !memberRow) {
+        return { status: 404, body: { error: 'لم يتم العثور على سجل المشترك المرتبط بالرصيد.' } };
+      }
+
+      const nowIso = new Date().toISOString();
+      const paymentNote =
+        reviewNote || existing.note || 'سداد بموجب رصيد دفع معتمد من المشرف';
+
+      if (existing.fundType === 'monthly') {
+        const { data: existingPay } = await auth.adminClient
+          .from('monthly_payments')
+          .select('id, expected_amount, paid_amount')
+          .eq('member_id', existing.memberId)
+          .eq('month_key', existing.monthKey)
+          .maybeSingle();
+
+        const expectedAmt =
+          existingPay && Number.isFinite(Number(existingPay.expected_amount))
+            ? Math.round(Number(existingPay.expected_amount) * 1000) / 1000
+            : Math.round(Number(memberRow.monthly_amount || 0) * 1000) / 1000;
+        const prevPaid =
+          existingPay && Number.isFinite(Number(existingPay.paid_amount))
+            ? Number(existingPay.paid_amount)
+            : 0;
+        const finalPaid =
+          Math.round((addToExisting ? prevPaid + approvedAmount : approvedAmount) * 1000) / 1000;
+        const nextStatus = computeServerPaymentStatus(finalPaid, expectedAmt);
+
+        const { data: upsertedPay, error: payErr } = await auth.adminClient
+          .from('monthly_payments')
+          .upsert(
+            {
+              member_id: existing.memberId,
+              month_key: existing.monthKey,
+              expected_amount: expectedAmt,
+              paid_amount: finalPaid,
+              status: nextStatus,
+              paid_date: nextStatus === 'unpaid' ? '' : rawPaidDate,
+              note: paymentNote.slice(0, 160),
+              recorded_by: auth.actor.id,
+              updated_by: auth.actor.id,
+            },
+            { onConflict: 'member_id,month_key' }
+          )
+          .select('id')
+          .single();
+
+        if (payErr) {
+          return {
+            status: 500,
+            body: { error: `تعذّر تسجيل الدفعة الشهرية عند اعتماد الرصيد: ${payErr.message}` },
+          };
+        }
+
+        if (existing.attachmentId && upsertedPay?.id) {
+          await auth.adminClient
+            .from('payment_attachments')
+            .update({ payment_id: upsertedPay.id })
+            .eq('id', existing.attachmentId);
+        }
+      } else {
+        // existing.fundType === 'ramadan'
+        const settingsList = await listRamadanMemberSettingsInternal(
+          auth.adminClient,
+          false,
+          null
+        );
+        const memberSetting = settingsList.find((s) => s.memberId === existing.memberId);
+        let expectedAmt = memberSetting
+          ? memberSetting.monthlyAmount
+          : RAMADAN_DEFAULT_AMOUNT_SERVER;
+        let prevPaid = 0;
+
+        const { data: existingRamRow, error: existingRamErr } = await auth.adminClient
+          .from('ramadan_payments')
+          .select('expected_amount, paid_amount')
+          .eq('member_id', existing.memberId)
+          .eq('month_key', existing.monthKey)
+          .maybeSingle();
+
+        if (!existingRamErr && existingRamRow) {
+          expectedAmt = Math.round(Number(existingRamRow.expected_amount || expectedAmt) * 1000) / 1000;
+          prevPaid = Number(existingRamRow.paid_amount || 0);
+        } else if (existingRamErr && isMissingRamadanSchemaError(existingRamErr)) {
+          const { data: fallbackLogs } = await auth.adminClient
+            .from('activity_logs')
+            .select('id, entity_id, metadata, created_at')
+            .eq('entity_type', 'ramadan_payment')
+            .eq('entity_id', `${existing.memberId}_${existing.monthKey}`)
+            .order('created_at', { ascending: false })
+            .limit(1);
+          const parsedFallback =
+            fallbackLogs && fallbackLogs[0]
+              ? mapActivityLogToRamadanPayment(fallbackLogs[0] as Record<string, unknown>)
+              : null;
+          if (parsedFallback) {
+            expectedAmt = parsedFallback.expectedAmount;
+            prevPaid = parsedFallback.paidAmount;
+          }
+        }
+
+        const finalPaid =
+          Math.round((addToExisting ? prevPaid + approvedAmount : approvedAmount) * 1000) / 1000;
+        const nextStatus = computeServerPaymentStatus(finalPaid, expectedAmt);
+
+        const { error: ramUpsertErr } = await auth.adminClient.from('ramadan_payments').upsert(
+          {
+            member_id: existing.memberId,
+            month_key: existing.monthKey,
+            expected_amount: expectedAmt,
+            paid_amount: finalPaid,
+            status: nextStatus,
+            paid_date: nextStatus === 'unpaid' ? '' : rawPaidDate,
+            note: paymentNote.slice(0, 160),
+            recorded_by: auth.actor.id,
+            updated_by: auth.actor.id,
+            updated_at: nowIso,
+          },
+          { onConflict: 'member_id,month_key' }
+        );
+
+        if (ramUpsertErr) {
+          if (!isMissingRamadanSchemaError(ramUpsertErr)) {
+            return {
+              status: 500,
+              body: {
+                error: `تعذّر تسجيل دفعة صندوق شهر رمضان عند اعتماد الرصيد: ${ramUpsertErr.message}`,
+              },
+            };
+          }
+
+          const { error: fallbackInsertErr } = await auth.adminClient
+            .from('activity_logs')
+            .insert({
+              actor_id: auth.actor.id,
+              actor_name: auth.actor.full_name || auth.actor.username || 'مشرف الصندوق',
+              actor_role: auth.actor.role,
+              action: 'update',
+              entity_type: 'ramadan_payment',
+              entity_id: `${existing.memberId}_${existing.monthKey}`,
+              summary: `اعتماد رصيد دفع لصندوق شهر رمضان (${existing.monthKey}): ${existing.memberName} (${finalPaid} د.ب)`,
+              metadata: {
+                memberId: existing.memberId,
+                monthKey: existing.monthKey,
+                expectedAmount: expectedAmt,
+                paidAmount: finalPaid,
+                status: nextStatus,
+                paidDate: nextStatus === 'unpaid' ? '' : rawPaidDate,
+                note: paymentNote.slice(0, 160),
+                lastRemindedAt: null,
+                recordedBy: auth.actor.id,
+                updatedBy: auth.actor.id,
+                updatedAt: nowIso,
+              },
+            });
+
+          if (fallbackInsertErr) {
+            return {
+              status: 500,
+              body: {
+                error: `تعذّر حفظ دفعة صندوق شهر رمضان: ${fallbackInsertErr.message}`,
+              },
+            };
+          }
+        }
+      }
+    }
+
+    const reviewedAt = new Date().toISOString();
+    const reviewedByName =
+      sanitizeText(auth.actor.full_name, 80) || auth.actor.username || 'مشرف الصندوق';
+    const fundLabel =
+      existing.fundType === 'ramadan' ? 'صندوق الجمع لشهر رمضان' : 'صندوق الجمع الشهري';
+
+    const updatedSubmission: ServerReceiptSubmission = {
+      ...existing,
+      status: decision,
+      approvedAmount: decision === 'approved' ? approvedAmount : null,
+      paidDate: decision === 'approved' ? rawPaidDate : existing.paidDate,
+      reviewedBy: auth.actor.id,
+      reviewedByName,
+      reviewedAt,
+      reviewNote,
+    };
+
+    const summary =
+      decision === 'approved'
+        ? `موافقة المشرف على رصيد الدفع (${fundLabel} - ${existing.monthKey}): ${existing.memberName} (${approvedAmount} د.ب)`
+        : `رفض رصيد الدفع (${fundLabel} - ${existing.monthKey}): ${existing.memberName}${
+            reviewNote ? ` — السبب: ${reviewNote}` : ''
+          }`;
+
+    const { error: reviewLogErr } = await auth.adminClient.from('activity_logs').insert({
+      actor_id: auth.actor.id,
+      actor_name: reviewedByName,
+      actor_role: auth.actor.role,
+      action: 'update',
+      entity_type: 'payment_receipt',
+      entity_id: existing.id,
+      summary,
+      metadata: updatedSubmission,
+    });
+
+    if (reviewLogErr) {
+      return {
+        status: 500,
+        body: { error: `تعذّر حفظ قرار مراجعة الرصيد: ${reviewLogErr.message}` },
+      };
+    }
+
+    return {
+      status: 200,
+      body: { submission: updatedSubmission },
+    };
+  }
+
+  return { status: 400, body: { error: 'عملية غير مدعومة على أرصدة الدفع.' } };
+}

@@ -18,9 +18,11 @@ import {
   handleGetFamilyDirectory,
   handleGetManagementSubscribers,
   handleListRamadanPayments,
+  handleListReceiptSubmissions,
   handleListRecoveryRequests,
   handleListUsers,
   handleMigrateLocalData,
+  handleMutateReceiptSubmission,
   handlePasswordRecoveryRequest,
   handlePhoneRegister,
   handleResolveRecoveryRequest,
@@ -127,6 +129,19 @@ async function startServer() {
     res.setHeader('Cache-Control', 'no-store');
     const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
     const result = await handleSaveRamadanPayment(req.headers.authorization, body);
+    res.status(result.status).json(result.body);
+  });
+
+  app.get('/api/account/receipt-submissions', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const result = await handleListReceiptSubmissions(req.headers.authorization);
+    res.status(result.status).json(result.body);
+  });
+
+  app.post('/api/account/receipt-submissions', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const result = await handleMutateReceiptSubmission(req.headers.authorization, body);
     res.status(result.status).json(result.body);
   });
 

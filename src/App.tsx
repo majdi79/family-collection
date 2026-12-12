@@ -63,6 +63,12 @@ const SettingsModal = lazy(() =>
 const AdvancePaymentModal = lazy(() =>
   import('./components/AdvancePaymentModal').then((m) => ({ default: m.AdvancePaymentModal }))
 );
+const ReceiptUploadModal = lazy(() =>
+  import('./components/ReceiptUploadModal').then((m) => ({ default: m.ReceiptUploadModal }))
+);
+const ReceiptReviewModal = lazy(() =>
+  import('./components/ReceiptReviewModal').then((m) => ({ default: m.ReceiptReviewModal }))
+);
 import type { AdvanceTargetFund } from './components/AdvancePaymentModal';
 import {
   AdminWhatsAppContact,
@@ -79,6 +85,8 @@ import {
   fetchFamilyDirectory,
   fetchManagementSubscribers,
   fetchRamadanFundData,
+  fetchReceiptSignedUrl,
+  fetchReceiptSubmissions,
   fetchUserProfile,
   getMfaAssuranceLevel,
   isSupabaseConfigured,
@@ -86,6 +94,7 @@ import {
   ManagementSubscriber,
   mapAuthErrorToArabic,
   recordReminderSent,
+  reviewPaymentReceipt,
   saveBatchMonthlyPayments,
   saveBatchRamadanPayments,
   saveMonthlyPayment,
@@ -93,6 +102,7 @@ import {
   saveRamadanPayment,
   saveRememberedUsername,
   signOutUser,
+  submitPaymentReceipt,
   subscribeFundRealtime,
   supabase,
   updateFundSettings,
@@ -111,8 +121,10 @@ import {
   FIXED_CURRENCY_LABEL,
   MonthlyPayment,
   PaymentAttachment,
+  PaymentReceiptSubmission,
   RamadanMemberSetting,
   RamadanPayment,
+  ReceiptFundType,
   UserFund,
   UserProfile,
 } from './types';
@@ -200,6 +212,7 @@ export default function App() {
   const [adminContact, setAdminContact] = useState<AdminWhatsAppContact | null>(null);
   const [managementSubscribers, setManagementSubscribers] = useState<ManagementSubscriber[]>([]);
   const [familyDirectory, setFamilyDirectory] = useState<FamilyDirectoryEntry[]>([]);
+  const [receiptSubmissions, setReceiptSubmissions] = useState<PaymentReceiptSubmission[]>([]);
   const [dataLoading, setDataLoading] = useState(true);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('ledger');
@@ -228,6 +241,24 @@ export default function App() {
     memberId: null,
     startMonth: getCurrentMonthKey(),
     targetFund: 'monthly',
+  });
+  const [receiptUploadModalState, setReceiptUploadModalState] = useState<{
+    open: boolean;
+    fundType: ReceiptFundType;
+    monthKey: string;
+  }>({
+    open: false,
+    fundType: 'monthly',
+    monthKey: getCurrentMonthKey(),
+  });
+  const [receiptReviewModalState, setReceiptReviewModalState] = useState<{
+    open: boolean;
+    filterFund: 'all' | ReceiptFundType;
+    selectedSubmissionId: string | null;
+  }>({
+    open: false,
+    filterFund: 'all',
+    selectedSubmissionId: null,
   });
 
   // Toast feedback
@@ -290,6 +321,7 @@ export default function App() {
         setAdminContact(null);
         setManagementSubscribers([]);
         setFamilyDirectory([]);
+        setReceiptSubmissions([]);
         setMfaRequired(false);
         setMfaFactorId(null);
         setMfaCode('');
@@ -376,6 +408,7 @@ export default function App() {
           setAttachments([]);
           setActivityLogs([]);
           setFamilyDirectory([]);
+          setReceiptSubmissions([]);
           setDbState('connected');
           setDataLoading(false);
           return;
@@ -391,6 +424,7 @@ export default function App() {
           setAttachments([]);
           setActivityLogs([]);
           setFamilyDirectory([]);
+          setReceiptSubmissions([]);
           setDbState('connected');
           setDataLoading(false);
           return;
@@ -406,23 +440,25 @@ export default function App() {
           initialSupervisorTabSetForRef.current = userProfile.id;
           setActiveTab('ramadan');
         }
-        const [data, ramadanData, contact, mgmtSubs, directoryEntries] = await Promise.all([
-          fetchAllFundData(displayName, {
-            isPersonalScopeOnly: rolePerms.isPersonalScopeOnly,
-            linkedMemberId: userProfile.linkedMemberId ?? null,
-          }),
-          fetchRamadanFundData().catch(() => ({
-            payments: [] as RamadanPayment[],
-            memberSettings: [] as RamadanMemberSetting[],
-          })),
-          fetchAdminWhatsAppContact(),
-          rolePerms.isPersonalScopeOnly
-            ? Promise.resolve<ManagementSubscriber[]>([])
-            : fetchManagementSubscribers(),
-          rolePerms.isPersonalScopeOnly
-            ? fetchFamilyDirectory()
-            : Promise.resolve<FamilyDirectoryEntry[]>([]),
-        ]);
+        const [data, ramadanData, contact, mgmtSubs, directoryEntries, receipts] =
+          await Promise.all([
+            fetchAllFundData(displayName, {
+              isPersonalScopeOnly: rolePerms.isPersonalScopeOnly,
+              linkedMemberId: userProfile.linkedMemberId ?? null,
+            }),
+            fetchRamadanFundData().catch(() => ({
+              payments: [] as RamadanPayment[],
+              memberSettings: [] as RamadanMemberSetting[],
+            })),
+            fetchAdminWhatsAppContact(),
+            rolePerms.isPersonalScopeOnly
+              ? Promise.resolve<ManagementSubscriber[]>([])
+              : fetchManagementSubscribers(),
+            rolePerms.isPersonalScopeOnly
+              ? fetchFamilyDirectory()
+              : Promise.resolve<FamilyDirectoryEntry[]>([]),
+            fetchReceiptSubmissions(),
+          ]);
         setFund(data.fund);
         setMembers(data.members);
         setPayments(data.payments);
@@ -433,6 +469,7 @@ export default function App() {
         setAdminContact(contact);
         setManagementSubscribers(mgmtSubs);
         setFamilyDirectory(directoryEntries);
+        setReceiptSubmissions(receipts);
         setDbState('connected');
       } catch (err) {
         const msg =
@@ -624,6 +661,47 @@ export default function App() {
     () => (permissions.isPersonalScopeOnly ? [] : activityLogs),
     [permissions.isPersonalScopeOnly, activityLogs]
   );
+
+  const ownLinkedMember = useMemo(
+    () => (linkedMemberId ? members.find((m) => m.id === linkedMemberId) || null : null),
+    [linkedMemberId, members]
+  );
+
+  const scopedReceiptSubmissions = useMemo(() => {
+    if (!permissions.isPersonalScopeOnly) return receiptSubmissions;
+    if (!linkedMemberId) return [];
+    return receiptSubmissions.filter((s) => s.memberId === linkedMemberId);
+  }, [permissions.isPersonalScopeOnly, linkedMemberId, receiptSubmissions]);
+
+  const ownReceiptSubmissions = useMemo(
+    () =>
+      linkedMemberId ? receiptSubmissions.filter((s) => s.memberId === linkedMemberId) : [],
+    [linkedMemberId, receiptSubmissions]
+  );
+
+  const canReviewAnyReceipts =
+    permissions.canRecordPayments || permissions.canRecordRamadanPayments;
+
+  const pendingMonthlyReceiptsCount = useMemo(
+    () =>
+      permissions.canRecordPayments
+        ? receiptSubmissions.filter((s) => s.status === 'pending' && s.fundType === 'monthly')
+            .length
+        : 0,
+    [permissions.canRecordPayments, receiptSubmissions]
+  );
+
+  const pendingRamadanReceiptsCount = useMemo(
+    () =>
+      permissions.canRecordRamadanPayments
+        ? receiptSubmissions.filter((s) => s.status === 'pending' && s.fundType === 'ramadan')
+            .length
+        : 0,
+    [permissions.canRecordRamadanPayments, receiptSubmissions]
+  );
+
+  const pendingReviewableReceiptsCount =
+    pendingMonthlyReceiptsCount + pendingRamadanReceiptsCount;
 
   // Count unpaid/partial members for selected month
   const pendingCount = useMemo(() => {
@@ -1293,8 +1371,17 @@ export default function App() {
 
   const handleDownloadAttachment = async (attachment: PaymentAttachment) => {
     const signedUrl = await createAttachmentSignedUrl(attachment.storagePath);
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(signedUrl);
+    } catch {
+      throw new Error('رابط المرفق غير صالح.');
+    }
+    if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
+      throw new Error('بروتوكول رابط المرفق غير مدعوم.');
+    }
     const link = document.createElement('a');
-    link.href = signedUrl;
+    link.href = parsedUrl.toString();
     link.target = '_blank';
     link.rel = 'noopener noreferrer';
     document.body.appendChild(link);
@@ -1309,6 +1396,37 @@ export default function App() {
     }
     await deletePaymentAttachment(attachment);
     showToast('تم حذف المرفق.');
+    await loadWorkspaceData(user, false);
+  };
+
+  const handleSubmitReceipt = async (params: {
+    file: File;
+    fundType: ReceiptFundType;
+    monthKey: string;
+    claimedAmount: number;
+    paidDate: string;
+    note: string;
+    memberId: string;
+  }) => {
+    await submitPaymentReceipt(params);
+    showToast('تم رفع رصيد الدفع وإرساله لموافقة المشرف بنجاح.');
+    await loadWorkspaceData(user, false);
+  };
+
+  const handleReviewReceipt = async (params: {
+    submissionId: string;
+    decision: 'approved' | 'rejected';
+    approvedAmount?: number;
+    addToExisting?: boolean;
+    paidDate?: string;
+    reviewNote?: string;
+  }) => {
+    await reviewPaymentReceipt(params);
+    showToast(
+      params.decision === 'approved'
+        ? 'تمت الموافقة على ملف الرصيد وتسجيل الدفعة للمشترك بنجاح.'
+        : 'تم رفض ملف الرصيد وحفظ ملاحظة المراجعة.'
+    );
     await loadWorkspaceData(user, false);
   };
 
@@ -1396,6 +1514,30 @@ export default function App() {
                 {id === 'reminders' && pendingCount > 0 && (
                   <span className="text-xs font-mono font-semibold tabular-nums text-red-700">
                     {pendingCount}
+                  </span>
+                )}
+                {id === 'ledger' && pendingMonthlyReceiptsCount > 0 && (
+                  <span
+                    title="أرصدة دفع بانتظار موافقة المشرف"
+                    className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[11px] font-mono font-bold tabular-nums"
+                  >
+                    {pendingMonthlyReceiptsCount}
+                  </span>
+                )}
+                {id === 'ramadan' && pendingRamadanReceiptsCount > 0 && (
+                  <span
+                    title="أرصدة رمضان بانتظار موافقة المشرف"
+                    className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[11px] font-mono font-bold tabular-nums"
+                  >
+                    {pendingRamadanReceiptsCount}
+                  </span>
+                )}
+                {id === 'operations' && pendingReviewableReceiptsCount > 0 && (
+                  <span
+                    title="أرصدة دفع بانتظار المراجعة"
+                    className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[11px] font-mono font-bold tabular-nums"
+                  >
+                    {pendingReviewableReceiptsCount}
                   </span>
                 )}
               </button>
@@ -1523,7 +1665,8 @@ export default function App() {
             <div className="bg-teal-50/80 border border-teal-200 rounded-xl px-4 py-3 text-xs text-teal-900 flex flex-wrap items-center justify-between gap-2.5 no-print">
               <span>
                 <strong>نطاق الوصول الشخصي (عضو عائلة):</strong> يمكنك الاطلاع على قائمة جميع
-                المشتركين (بدون بيانات اشتراكاتهم)، ومتابعة اشتراكك وتقريرك الشخصي وتصدير سجلك فقط.
+                المشتركين (بدون بيانات اشتراكاتهم)، ورفع رصيد الدفع (صورة أو PDF) لاعتماده من المشرف،
+                ومتابعة اشتراكك وتقريرك الشخصي.
                 {scopedMembers.length === 0 &&
                   ' إذا لم يظهر سجل اشتراكك بعد، تواصل مع مدير النظام لربط حسابك بسجلك العائلي المعتمد.'}
               </span>
@@ -1640,6 +1783,30 @@ export default function App() {
                     }
                   : undefined
               }
+              ownMemberId={linkedMemberId}
+              receiptSubmissions={scopedReceiptSubmissions}
+              onOpenUploadReceipt={
+                ownLinkedMember
+                  ? (targetMonthKey) => {
+                      setReceiptUploadModalState({
+                        open: true,
+                        fundType: 'monthly',
+                        monthKey: targetMonthKey || selectedMonth,
+                      });
+                    }
+                  : undefined
+              }
+              onOpenReviewReceipts={
+                permissions.canRecordPayments
+                  ? (submissionId) => {
+                      setReceiptReviewModalState({
+                        open: true,
+                        filterFund: 'monthly',
+                        selectedSubmissionId: submissionId ?? null,
+                      });
+                    }
+                  : undefined
+              }
               onLogReminder={handleLogReminder}
             />
           )}
@@ -1695,6 +1862,30 @@ export default function App() {
                           memberId: targetMemberId ?? null,
                           startMonth: selectedMonth,
                           targetFund: 'ramadan',
+                        });
+                      }
+                    : undefined
+                }
+                ownMemberId={linkedMemberId}
+                receiptSubmissions={scopedReceiptSubmissions}
+                onOpenUploadReceipt={
+                  ownLinkedMember
+                    ? (targetMonthKey) => {
+                        setReceiptUploadModalState({
+                          open: true,
+                          fundType: 'ramadan',
+                          monthKey: targetMonthKey || selectedMonth,
+                        });
+                      }
+                    : undefined
+                }
+                onOpenReviewReceipts={
+                  permissions.canRecordRamadanPayments
+                    ? (submissionId) => {
+                        setReceiptReviewModalState({
+                          open: true,
+                          filterFund: 'ramadan',
+                          selectedSubmissionId: submissionId ?? null,
                         });
                       }
                     : undefined
@@ -1810,6 +2001,34 @@ export default function App() {
                 onUploadAttachment={handleUploadAttachment}
                 onDownloadAttachment={handleDownloadAttachment}
                 onDeleteAttachment={handleDeleteAttachment}
+                receiptSubmissions={scopedReceiptSubmissions}
+                onOpenUploadReceipt={
+                  ownLinkedMember
+                    ? () => {
+                        setReceiptUploadModalState({
+                          open: true,
+                          fundType: 'monthly',
+                          monthKey: selectedMonth,
+                        });
+                      }
+                    : undefined
+                }
+                onOpenReviewReceipts={
+                  canReviewAnyReceipts
+                    ? (submissionId) => {
+                        setReceiptReviewModalState({
+                          open: true,
+                          filterFund:
+                            permissions.canRecordPayments && permissions.canRecordRamadanPayments
+                              ? 'all'
+                              : permissions.canRecordRamadanPayments
+                                ? 'ramadan'
+                                : 'monthly',
+                          selectedSubmissionId: submissionId ?? null,
+                        });
+                      }
+                    : undefined
+                }
                 onDataMutated={() => loadWorkspaceData(user, false)}
                 onNotify={showToast}
               />
@@ -1857,6 +2076,21 @@ export default function App() {
                   {id === 'reminders' && pendingCount > 0 && (
                     <span className="absolute -top-1.5 -left-2.5 text-[10px] font-mono font-bold text-red-700">
                       {pendingCount}
+                    </span>
+                  )}
+                  {id === 'ledger' && pendingMonthlyReceiptsCount > 0 && (
+                    <span className="absolute -top-1.5 -left-2.5 text-[10px] font-mono font-bold text-amber-700">
+                      {pendingMonthlyReceiptsCount}
+                    </span>
+                  )}
+                  {id === 'ramadan' && pendingRamadanReceiptsCount > 0 && (
+                    <span className="absolute -top-1.5 -left-2.5 text-[10px] font-mono font-bold text-amber-700">
+                      {pendingRamadanReceiptsCount}
+                    </span>
+                  )}
+                  {id === 'operations' && pendingReviewableReceiptsCount > 0 && (
+                    <span className="absolute -top-1.5 -left-2.5 text-[10px] font-mono font-bold text-amber-700">
+                      {pendingReviewableReceiptsCount}
                     </span>
                   )}
                 </div>
@@ -1976,6 +2210,51 @@ export default function App() {
             onClose={() => setSettingsOpen(false)}
             onSave={handleSaveSettings}
             onProfileUpdated={() => loadWorkspaceData(user, false)}
+          />
+        )}
+
+        {receiptUploadModalState.open && ownLinkedMember && (
+          <ReceiptUploadModal
+            open={receiptUploadModalState.open}
+            fund={activeFund}
+            member={ownLinkedMember}
+            initialFundType={receiptUploadModalState.fundType}
+            initialMonthKey={receiptUploadModalState.monthKey}
+            payments={scopedPayments}
+            ramadanPayments={scopedRamadanPayments}
+            ramadanSettings={scopedRamadanSettings}
+            memberSubmissions={ownReceiptSubmissions}
+            onClose={() =>
+              setReceiptUploadModalState((prev) => ({
+                ...prev,
+                open: false,
+              }))
+            }
+            onSubmitReceipt={handleSubmitReceipt}
+            onGetSignedUrl={fetchReceiptSignedUrl}
+          />
+        )}
+
+        {receiptReviewModalState.open && canReviewAnyReceipts && (
+          <ReceiptReviewModal
+            open={receiptReviewModalState.open}
+            fund={activeFund}
+            submissions={scopedReceiptSubmissions}
+            payments={scopedPayments}
+            ramadanPayments={scopedRamadanPayments}
+            canApproveMonthly={permissions.canRecordPayments}
+            canApproveRamadan={permissions.canRecordRamadanPayments}
+            initialFilterFund={receiptReviewModalState.filterFund}
+            initialSelectedSubmissionId={receiptReviewModalState.selectedSubmissionId}
+            onClose={() =>
+              setReceiptReviewModalState((prev) => ({
+                ...prev,
+                open: false,
+                selectedSubmissionId: null,
+              }))
+            }
+            onGetSignedUrl={fetchReceiptSignedUrl}
+            onReviewReceipt={handleReviewReceipt}
           />
         )}
       </Suspense>
