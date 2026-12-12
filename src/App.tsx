@@ -73,8 +73,10 @@ import {
   deletePaymentAttachment,
   enrollManagementSubscribers,
   extractDisplayUsername,
+  FamilyDirectoryEntry,
   fetchAdminWhatsAppContact,
   fetchAllFundData,
+  fetchFamilyDirectory,
   fetchManagementSubscribers,
   fetchRamadanFundData,
   fetchUserProfile,
@@ -197,6 +199,7 @@ export default function App() {
   const [activityLogs, setActivityLogs] = useState<ActivityLogEntry[]>([]);
   const [adminContact, setAdminContact] = useState<AdminWhatsAppContact | null>(null);
   const [managementSubscribers, setManagementSubscribers] = useState<ManagementSubscriber[]>([]);
+  const [familyDirectory, setFamilyDirectory] = useState<FamilyDirectoryEntry[]>([]);
   const [dataLoading, setDataLoading] = useState(true);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('ledger');
@@ -286,6 +289,7 @@ export default function App() {
         setActivityLogs([]);
         setAdminContact(null);
         setManagementSubscribers([]);
+        setFamilyDirectory([]);
         setMfaRequired(false);
         setMfaFactorId(null);
         setMfaCode('');
@@ -371,6 +375,7 @@ export default function App() {
           setRamadanSettings([]);
           setAttachments([]);
           setActivityLogs([]);
+          setFamilyDirectory([]);
           setDbState('connected');
           setDataLoading(false);
           return;
@@ -385,6 +390,7 @@ export default function App() {
           setRamadanSettings([]);
           setAttachments([]);
           setActivityLogs([]);
+          setFamilyDirectory([]);
           setDbState('connected');
           setDataLoading(false);
           return;
@@ -400,7 +406,7 @@ export default function App() {
           initialSupervisorTabSetForRef.current = userProfile.id;
           setActiveTab('ramadan');
         }
-        const [data, ramadanData, contact, mgmtSubs] = await Promise.all([
+        const [data, ramadanData, contact, mgmtSubs, directoryEntries] = await Promise.all([
           fetchAllFundData(displayName, {
             isPersonalScopeOnly: rolePerms.isPersonalScopeOnly,
             linkedMemberId: userProfile.linkedMemberId ?? null,
@@ -413,6 +419,9 @@ export default function App() {
           rolePerms.isPersonalScopeOnly
             ? Promise.resolve<ManagementSubscriber[]>([])
             : fetchManagementSubscribers(),
+          rolePerms.isPersonalScopeOnly
+            ? fetchFamilyDirectory()
+            : Promise.resolve<FamilyDirectoryEntry[]>([]),
         ]);
         setFund(data.fund);
         setMembers(data.members);
@@ -423,6 +432,7 @@ export default function App() {
         setActivityLogs(data.activityLogs);
         setAdminContact(contact);
         setManagementSubscribers(mgmtSubs);
+        setFamilyDirectory(directoryEntries);
         setDbState('connected');
       } catch (err) {
         const msg =
@@ -492,10 +502,40 @@ export default function App() {
     return members.filter((m) => m.id === linkedMemberId);
   }, [permissions.isPersonalScopeOnly, linkedMemberId, members]);
 
+  // Privacy-safe directory list for 'member' role (all subscribers WITHOUT subscription amounts, start dates, or payments)
+  const directoryMembersForView = useMemo<FamilyMember[]>(() => {
+    if (!permissions.isPersonalScopeOnly) return scopedMembers;
+    if (familyDirectory.length > 0) {
+      return familyDirectory.map((entry) => ({
+        id: entry.id,
+        ownerId: '',
+        name: entry.name,
+        relation: entry.relation,
+        phone: entry.phone,
+        monthlyAmount: 0,
+        startMonth: '',
+        isActive: entry.isActive,
+      }));
+    }
+    return scopedMembers.map((m) => ({
+      ...m,
+      monthlyAmount: 0,
+      startMonth: '',
+    }));
+  }, [permissions.isPersonalScopeOnly, familyDirectory, scopedMembers]);
+
   // Map family_members IDs to their admin/supervisor role (explicit linked_member_id first, then exact phone match)
   const { memberRoleMap, unenrolledManagementSubscribers } = useMemo(() => {
     const roleMap: Record<string, 'admin' | 'supervisor'> = {};
-    if (permissions.isPersonalScopeOnly || managementSubscribers.length === 0) {
+    if (permissions.isPersonalScopeOnly) {
+      familyDirectory.forEach((entry) => {
+        if (entry.managementRole === 'admin' || entry.managementRole === 'supervisor') {
+          roleMap[entry.id] = entry.managementRole;
+        }
+      });
+      return { memberRoleMap: roleMap, unenrolledManagementSubscribers: [] as ManagementSubscriber[] };
+    }
+    if (managementSubscribers.length === 0) {
       return { memberRoleMap: roleMap, unenrolledManagementSubscribers: [] as ManagementSubscriber[] };
     }
 
@@ -532,7 +572,7 @@ export default function App() {
     });
 
     return { memberRoleMap: roleMap, unenrolledManagementSubscribers: unenrolled };
-  }, [permissions.isPersonalScopeOnly, managementSubscribers, members]);
+  }, [permissions.isPersonalScopeOnly, familyDirectory, managementSubscribers, members]);
 
   const handleEnrollManagementSubscribers = useCallback(
     async (params: { monthlyAmount: number; startMonth: string }) => {
@@ -1294,7 +1334,11 @@ export default function App() {
       return { label: 'صندوق شهر رمضان', shortLabel: 'رمضان', title: 'مساهمتي في صندوق شهر رمضان' };
     }
     if (tabId === 'members') {
-      return { label: 'بيانات سجلي', shortLabel: 'سجلي', title: 'بيانات سجلي العائلي' };
+      return {
+        label: 'جميع المشتركين',
+        shortLabel: 'المشتركين',
+        title: 'قائمة المشتركين (أفراد العائلة)',
+      };
     }
     if (tabId === 'reports') {
       return { label: 'تقريري الشخصي', shortLabel: 'تقريري', title: 'تقريري الشخصي والتصدير' };
@@ -1478,10 +1522,10 @@ export default function App() {
           {permissions.isPersonalScopeOnly && !dataLoading && (
             <div className="bg-teal-50/80 border border-teal-200 rounded-xl px-4 py-3 text-xs text-teal-900 flex flex-wrap items-center justify-between gap-2.5 no-print">
               <span>
-                <strong>نطاق الوصول الشخصي (عضو عائلة):</strong> يمكنك الاطلاع على تقريرك وسجلك
-                الشخصي المربوط وتصدير سجلك فقط، ولا تشمل صلاحياتك الاطلاع على تقارير بقية المستخدمين.
+                <strong>نطاق الوصول الشخصي (عضو عائلة):</strong> يمكنك الاطلاع على قائمة جميع
+                المشتركين (بدون بيانات اشتراكاتهم)، ومتابعة اشتراكك وتقريرك الشخصي وتصدير سجلك فقط.
                 {scopedMembers.length === 0 &&
-                  ' إذا لم يظهر سجلك بعد، تواصل مع مدير النظام لربط حسابك بسجلك العائلي المعتمد.'}
+                  ' إذا لم يظهر سجل اشتراكك بعد، تواصل مع مدير النظام لربط حسابك بسجلك العائلي المعتمد.'}
               </span>
               <ContactManagementButtons
                 adminContact={adminContact}
@@ -1662,9 +1706,11 @@ export default function App() {
             {effectiveTab === 'members' && (
               <MembersView
                 fund={activeFund}
-                members={scopedMembers}
-                payments={scopedPayments}
+                members={directoryMembersForView}
+                payments={permissions.isPersonalScopeOnly ? [] : scopedPayments}
                 canManageMembers={permissions.canManageMembers}
+                hideSubscriptionDetails={permissions.isPersonalScopeOnly}
+                ownMemberId={linkedMemberId}
                 memberRoleMap={memberRoleMap}
                 unenrolledManagementSubscribers={unenrolledManagementSubscribers}
                 onEnrollManagementSubscribers={handleEnrollManagementSubscribers}
@@ -1676,7 +1722,16 @@ export default function App() {
                   setEditingMember(member);
                   setMemberModalOpen(true);
                 }}
-                onOpenMemberStatement={setStatementMember}
+                onOpenMemberStatement={(targetMember) => {
+                  if (permissions.isPersonalScopeOnly) {
+                    const ownRecord = scopedMembers.find((m) => m.id === targetMember.id);
+                    if (ownRecord) {
+                      setStatementMember(ownRecord);
+                    }
+                    return;
+                  }
+                  setStatementMember(targetMember);
+                }}
               />
             )}
 

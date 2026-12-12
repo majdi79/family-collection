@@ -1316,6 +1316,93 @@ function normalizeArabicNameKey(raw: unknown): string {
 }
 
 /**
+ * Authenticated endpoint (/api/account/family-directory).
+ * Returns ONLY non-financial subscriber directory fields (id, name, relation, phone, isActive, managementRole)
+ * so approved family members ('member' role) can browse all subscribers in the fund
+ * WITHOUT exposing monthly_amount, start_month, notes, or any payment records, and without weakening RLS.
+ */
+export async function handleGetFamilyDirectory(
+  authHeader: string | string[] | undefined
+): Promise<ApiResult> {
+  const auth = await authenticateRequest(authHeader, ['admin', 'supervisor', 'member', 'viewer']);
+  if ('failure' in auth) return auth.failure;
+
+  const [membersRes, mgmtRes] = await Promise.all([
+    auth.adminClient
+      .from('family_members')
+      .select('id, name, relation, phone, is_active')
+      .order('name', { ascending: true }),
+    auth.adminClient
+      .from('profiles')
+      .select('role, phone, linked_member_id')
+      .in('role', ['admin', 'supervisor'])
+      .eq('account_status', 'approved')
+      .eq('is_active', true)
+      .limit(50),
+  ]);
+
+  if (membersRes.error) {
+    return {
+      status: 500,
+      body: { error: 'تعذّر جلب قائمة المشتركين.' },
+    };
+  }
+
+  const rawMembers = membersRes.data ?? [];
+  const memberIdSet = new Set<string>();
+  const memberIdByPhone = new Map<string, string>();
+
+  for (const row of rawMembers) {
+    if (!row || typeof row.id !== 'string') continue;
+    memberIdSet.add(row.id);
+    const digits = phoneDigits(row.phone);
+    if (digits.length >= 7 && !memberIdByPhone.has(digits)) {
+      memberIdByPhone.set(digits, row.id);
+    }
+  }
+
+  const roleByMemberId = new Map<string, 'admin' | 'supervisor'>();
+  for (const prof of mgmtRes.data ?? []) {
+    if (!prof || (prof.role !== 'admin' && prof.role !== 'supervisor')) continue;
+    const role: 'admin' | 'supervisor' = prof.role === 'admin' ? 'admin' : 'supervisor';
+    let matchedId: string | undefined;
+    if (typeof prof.linked_member_id === 'string' && memberIdSet.has(prof.linked_member_id)) {
+      matchedId = prof.linked_member_id;
+    } else {
+      const pDigits = phoneDigits(prof.phone);
+      if (pDigits.length >= 7) {
+        matchedId = memberIdByPhone.get(pDigits);
+      }
+    }
+    if (matchedId && (!roleByMemberId.has(matchedId) || role === 'admin')) {
+      roleByMemberId.set(matchedId, role);
+    }
+  }
+
+  const directory = rawMembers
+    .filter((row) => row && typeof row.id === 'string')
+    .map((row) => {
+      const id = String(row.id);
+      const rawPhone = typeof row.phone === 'string' ? row.phone : '';
+      const normalizedPhone = normalizeBahrainPhoneServer(rawPhone) || normalizePhoneText(rawPhone);
+      const managementRole = roleByMemberId.get(id);
+      return {
+        id,
+        name: sanitizeText(row.name, 80) || 'مشترك',
+        relation: sanitizeText(row.relation, 60),
+        phone: normalizedPhone,
+        isActive: Boolean(row.is_active),
+        ...(managementRole ? { managementRole } : {}),
+      };
+    });
+
+  return {
+    status: 200,
+    body: { directory },
+  };
+}
+
+/**
  * Returns active approved admin and supervisor accounts with their linked_member_id
  * so Monthly, Period, Individual, and Detailed reports can identify and include them as subscribers.
  * Restricted strictly to roles with full-fund visibility (admin, supervisor, viewer); never exposed to 'member'.

@@ -1623,6 +1623,49 @@ export async function fetchManagementSubscribers(): Promise<ManagementSubscriber
   }
 }
 
+export interface FamilyDirectoryEntry {
+  id: string;
+  name: string;
+  relation: string;
+  phone: string;
+  isActive: boolean;
+  managementRole?: 'admin' | 'supervisor';
+}
+
+export async function fetchFamilyDirectory(): Promise<FamilyDirectoryEntry[]> {
+  try {
+    const res = await callAuthenticatedApi<{ directory?: Array<Record<string, unknown>> }>(
+      '/api/account/family-directory',
+      { method: 'GET' }
+    );
+    if (!Array.isArray(res.directory)) return [];
+    return res.directory
+      .filter(
+        (item): item is Record<string, unknown> =>
+          Boolean(item) && typeof item === 'object' && typeof (item as Record<string, unknown>).id === 'string'
+      )
+      .map((item): FamilyDirectoryEntry => {
+        const managementRole =
+          item.managementRole === 'admin'
+            ? 'admin'
+            : item.managementRole === 'supervisor'
+              ? 'supervisor'
+              : undefined;
+        return {
+          id: String(item.id),
+          name: String(item.name || 'مشترك'),
+          relation: typeof item.relation === 'string' ? item.relation : '',
+          phone: typeof item.phone === 'string' ? item.phone : '',
+          isActive: Boolean(item.isActive),
+          ...(managementRole ? { managementRole } : {}),
+        };
+      })
+      .filter((item) => Boolean(item.id));
+  } catch {
+    return [];
+  }
+}
+
 export async function enrollManagementSubscribers(params?: {
   profileIds?: string[];
   monthlyAmount?: number;

@@ -2,6 +2,7 @@ import {
   handleChangeOwnPassword,
   handleEnrollManagementSubscribers,
   handleGetAdminContact,
+  handleGetFamilyDirectory,
   handleGetManagementSubscribers,
   handleListRamadanPayments,
   handleSaveRamadanPayment,
@@ -90,6 +91,17 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
       return;
     }
     const result = await handleGetAdminContact(req.headers.authorization);
+    res.status(result.status).json(result.body);
+    return;
+  }
+
+  if (action === 'family-directory') {
+    if (req.method !== 'GET') {
+      res.setHeader('Allow', 'GET');
+      res.status(405).json({ error: 'Method not allowed' });
+      return;
+    }
+    const result = await handleGetFamilyDirectory(req.headers.authorization);
     res.status(result.status).json(result.body);
     return;
   }

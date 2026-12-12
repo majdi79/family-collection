@@ -15,6 +15,7 @@ import {
   handleEnrollManagementSubscribers,
   handleGetAdminContact,
   handleGetBootstrapStatus,
+  handleGetFamilyDirectory,
   handleGetManagementSubscribers,
   handleListRamadanPayments,
   handleListRecoveryRequests,
@@ -94,6 +95,12 @@ async function startServer() {
   app.get('/api/account/admin-contact', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const result = await handleGetAdminContact(req.headers.authorization);
+    res.status(result.status).json(result.body);
+  });
+
+  app.get('/api/account/family-directory', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const result = await handleGetFamilyDirectory(req.headers.authorization);
     res.status(result.status).json(result.body);
   });
 
