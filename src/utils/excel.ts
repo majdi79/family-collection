@@ -1317,3 +1317,163 @@ export function exportRamadanReportToExcel(params: ExportRamadanReportToExcelPar
       : `ramadan-collection-fund-${fromMonth}-to-${toMonth}.xls`
   );
 }
+
+export interface ExportRemainingBalancesToExcelParams {
+  fund: UserFund;
+  fromMonth: string;
+  toMonth: string;
+  fundScope: 'monthly' | 'ramadan' | 'both';
+  onlyWithRemaining: boolean;
+  rows: Array<{
+    member: FamilyMember;
+    monthlyMonthsCount: number;
+    monthlyPaidMonthsCount: number;
+    monthlyUnpaidMonths: Array<{ monthKey: string; remainingAmount: number }>;
+    monthlyExpected: number;
+    monthlyPaid: number;
+    monthlyRemaining: number;
+    ramadanMonthsCount: number;
+    ramadanPaidMonthsCount: number;
+    ramadanUnpaidMonths: Array<{ monthKey: string; remainingAmount: number }>;
+    ramadanExpected: number;
+    ramadanPaid: number;
+    ramadanRemaining: number;
+    activeMonthsCount: number;
+    activePaidMonthsCount: number;
+    totalUnpaidMonthsCount: number;
+    totalExpected: number;
+    totalPaid: number;
+    totalRemaining: number;
+  }>;
+}
+
+export function exportRemainingBalancesToExcel(params: ExportRemainingBalancesToExcelParams): void {
+  const { fund, fromMonth, toMonth, fundScope, onlyWithRemaining, rows } = params;
+  const periodLabel =
+    fromMonth === toMonth
+      ? formatMonthArabic(fromMonth)
+      : `من ${formatMonthArabic(fromMonth)} إلى ${formatMonthArabic(toMonth)}`;
+
+  const scopeLabel =
+    fundScope === 'monthly'
+      ? `صندوق الجمع الشهري (${fund.fundName})`
+      : fundScope === 'ramadan'
+        ? RAMADAN_FUND_NAME
+        : `الصندوق الشهري + ${RAMADAN_FUND_NAME}`;
+
+  const rangeMonths = getMonthsBetween(fromMonth, toMonth);
+  const totalExpected = rows.reduce((s, r) => s + r.totalExpected, 0);
+  const totalPaid = rows.reduce((s, r) => s + r.totalPaid, 0);
+  const totalRemaining = rows.reduce((s, r) => s + r.totalRemaining, 0);
+  const withRemainingCount = rows.filter((r) => r.totalRemaining > 0).length;
+  const rate =
+    totalExpected > 0 ? Math.min(100, Math.round((totalPaid / totalExpected) * 100)) : 0;
+
+  // Sheet 1: Summary
+  const summaryRows: string[] = [
+    buildRow([buildCell(`كشف المبالغ المتبقية للدفع - ${periodLabel}`, 'String', 'Header')]),
+    buildRow([buildCell('نطاق الصندوق', 'String', 'Header'), buildCell(scopeLabel)]),
+    buildRow([buildCell('الفترة المحددة', 'String', 'Header'), buildCell(periodLabel)]),
+    buildRow([
+      buildCell('عدد الأشهر في الفترة', 'String', 'Header'),
+      buildCell(rangeMonths.length, 'Number'),
+    ]),
+    buildRow([
+      buildCell('نوع العرض', 'String', 'Header'),
+      buildCell(onlyWithRemaining ? 'المشتركون المتبقي عليهم مبالغ فقط' : 'جميع المشتركين'),
+    ]),
+    buildRow([
+      buildCell('عدد المشتركين في الكشف', 'String', 'Header'),
+      buildCell(rows.length, 'Number'),
+    ]),
+    buildRow([
+      buildCell('عدد المشتركين المتبقي عليهم', 'String', 'Header'),
+      buildCell(withRemainingCount, 'Number'),
+    ]),
+    buildRow([
+      buildCell(`إجمالي المطلوب (${fund.currency})`, 'String', 'Header'),
+      buildCell(totalExpected, 'Number'),
+    ]),
+    buildRow([
+      buildCell(`إجمالي المدفوع (${fund.currency})`, 'String', 'Header'),
+      buildCell(totalPaid, 'Number'),
+    ]),
+    buildRow([
+      buildCell(`إجمالي المبالغ المتبقية للدفع (${fund.currency})`, 'String', 'Header'),
+      buildCell(totalRemaining, 'Number'),
+    ]),
+    buildRow([buildCell('نسبة التحصيل (%)', 'String', 'Header'), buildCell(rate, 'Number')]),
+    buildRow([
+      buildCell('تاريخ الإصدار', 'String', 'Header'),
+      buildCell(new Date().toLocaleDateString('en-GB')),
+    ]),
+  ];
+
+  // Sheet 2: Per-Subscriber Remaining Balances
+  const headerCells: string[] = [
+    buildCell('المشترك', 'String', 'Header'),
+    buildCell('صلة القرابة', 'String', 'Header'),
+    buildCell('رقم الهاتف', 'String', 'Header'),
+    buildCell('عدد الأشهر المتبقية', 'String', 'Header'),
+    buildCell('تفصيل الأشهر غير المكتملة', 'String', 'Header'),
+    buildCell(`إجمالي المطلوب (${fund.currency})`, 'String', 'Header'),
+    buildCell(`إجمالي المدفوع (${fund.currency})`, 'String', 'Header'),
+    ...(fundScope === 'both'
+      ? [
+          buildCell(`متبقي الجمع الشهري (${fund.currency})`, 'String', 'Header'),
+          buildCell(`متبقي صندوق رمضان (${fund.currency})`, 'String', 'Header'),
+        ]
+      : []),
+    buildCell(`إجمالي المتبقي للدفع (${fund.currency})`, 'String', 'Header'),
+  ];
+
+  const subscriberRows: string[] = [buildRow(headerCells)];
+
+  rows.forEach((row) => {
+    const unpaidMonthsTextParts: string[] = [];
+    if (fundScope === 'monthly' || fundScope === 'both') {
+      if (row.monthlyUnpaidMonths.length > 0) {
+        const list = row.monthlyUnpaidMonths.map((m) => formatMonthArabic(m.monthKey)).join('، ');
+        unpaidMonthsTextParts.push(fundScope === 'both' ? `شهري: ${list}` : list);
+      }
+    }
+    if (fundScope === 'ramadan' || fundScope === 'both') {
+      if (row.ramadanUnpaidMonths.length > 0) {
+        const list = row.ramadanUnpaidMonths.map((m) => formatMonthArabic(m.monthKey)).join('، ');
+        unpaidMonthsTextParts.push(fundScope === 'both' ? `رمضان: ${list}` : list);
+      }
+    }
+
+    subscriberRows.push(
+      buildRow([
+        buildCell(row.member.name),
+        buildCell(row.member.relation || '-'),
+        buildCell(row.member.phone || '-'),
+        buildCell(row.totalUnpaidMonthsCount, 'Number'),
+        buildCell(unpaidMonthsTextParts.join(' | ') || 'مسدد بالكامل'),
+        buildCell(row.totalExpected, 'Number'),
+        buildCell(row.totalPaid, 'Number'),
+        ...(fundScope === 'both'
+          ? [
+              buildCell(row.monthlyRemaining, 'Number'),
+              buildCell(row.ramadanRemaining, 'Number'),
+            ]
+          : []),
+        buildCell(row.totalRemaining, 'Number'),
+      ])
+    );
+  });
+
+  const sheets: string[] = [
+    buildWorksheet('ملخص المتبقي للفترة', summaryRows),
+    buildWorksheet('إجمالي المتبقي لكل مشترك', subscriberRows),
+  ];
+
+  downloadWorkbookXml(
+    sheets,
+    fromMonth === toMonth
+      ? `remaining-balances-${fundScope}-${fromMonth}.xls`
+      : `remaining-balances-${fundScope}-${fromMonth}-to-${toMonth}.xls`
+  );
+}
+

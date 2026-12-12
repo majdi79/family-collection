@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  CalendarRange,
   Check,
   CheckCircle2,
   ChevronLeft,
@@ -37,6 +38,7 @@ interface RemindersViewProps {
   onLogReminder: (entry: ResolvedMonthEntry) => Promise<void>;
   onOpenEditMember: (member: FamilyMember) => void;
   onOpenSettings: () => void;
+  onOpenRemainingReport?: () => void;
   onNotify: (msg: string) => void;
 }
 
@@ -51,6 +53,7 @@ export const RemindersView: React.FC<RemindersViewProps> = ({
   onLogReminder,
   onOpenEditMember,
   onOpenSettings,
+  onOpenRemainingReport,
   onNotify,
 }) => {
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -122,16 +125,29 @@ export const RemindersView: React.FC<RemindersViewProps> = ({
           </button>
         </div>
 
-        {canEditFundSettings && (
-          <button
-            type="button"
-            onClick={onOpenSettings}
-            className="h-10 px-3.5 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-medium rounded-lg inline-flex items-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
-          >
-            <SlidersHorizontal className="w-4 h-4" />
-            <span>تعديل صيغة رسالة التذكير</span>
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {onOpenRemainingReport && (
+            <button
+              type="button"
+              onClick={onOpenRemainingReport}
+              className="h-10 px-3.5 bg-red-50 border border-red-200 hover:bg-red-100 text-red-900 text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <CalendarRange className="w-4 h-4 text-red-700" />
+              <span>إجمالي المتبقي لفترة معينة</span>
+            </button>
+          )}
+
+          {canEditFundSettings && (
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="h-10 px-3.5 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-medium rounded-lg inline-flex items-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <SlidersHorizontal className="w-4 h-4" />
+              <span>تعديل صيغة رسالة التذكير</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {unpaidEntries.length === 0 ? (
@@ -143,6 +159,18 @@ export const RemindersView: React.FC<RemindersViewProps> = ({
           <p className="text-sm text-slate-600 max-w-md mx-auto">
             جميع الأفراد المشمولين بهذا الشهر أتمّوا سداد اشتراكاتهم بالكامل.
           </p>
+          {onOpenRemainingReport && (
+            <div className="pt-2">
+              <button
+                type="button"
+                onClick={onOpenRemainingReport}
+                className="h-10 px-4 bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-2 transition-colors cursor-pointer"
+              >
+                <CalendarRange className="w-4 h-4" />
+                <span>استعراض المبالغ المتبقية لفترة زمنية معينة</span>
+              </button>
+            </div>
+          )}
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">

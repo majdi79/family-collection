@@ -196,7 +196,10 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('ledger');
   const [selectedMonth, setSelectedMonth] = useState<string>(getCurrentMonthKey());
   const [requestedReportMode, setRequestedReportMode] = useState<
-    'bereavement' | 'ramadan' | undefined
+    'bereavement' | 'ramadan' | 'remaining' | undefined
+  >(undefined);
+  const [requestedRemainingFundScope, setRequestedRemainingFundScope] = useState<
+    'monthly' | 'ramadan' | 'both' | undefined
   >(undefined);
   const [requestedReportModeNonce, setRequestedReportModeNonce] = useState(0);
 
@@ -1494,6 +1497,16 @@ export default function App() {
                     }
                   : undefined
               }
+              onOpenRemainingReport={
+                permissions.canViewGroupReports
+                  ? () => {
+                      setRequestedRemainingFundScope('monthly');
+                      setRequestedReportMode('remaining');
+                      setRequestedReportModeNonce((n) => n + 1);
+                      setActiveTab('reports');
+                    }
+                  : undefined
+              }
               onLogReminder={handleLogReminder}
             />
           )}
@@ -1526,6 +1539,16 @@ export default function App() {
                   permissions.canViewGroupReports
                     ? () => {
                         setRequestedReportMode('ramadan');
+                        setRequestedReportModeNonce((n) => n + 1);
+                        setActiveTab('reports');
+                      }
+                    : undefined
+                }
+                onOpenRemainingReport={
+                  permissions.canViewGroupReports
+                    ? () => {
+                        setRequestedRemainingFundScope('ramadan');
+                        setRequestedReportMode('remaining');
                         setRequestedReportModeNonce((n) => n + 1);
                         setActiveTab('reports');
                       }
@@ -1571,6 +1594,18 @@ export default function App() {
                   setMemberModalOpen(true);
                 }}
                 onOpenSettings={() => setSettingsOpen(true)}
+                onOpenRemainingReport={
+                  permissions.canViewGroupReports
+                    ? () => {
+                        setRequestedRemainingFundScope(
+                          profile?.role === 'supervisor' ? permissions.supervisorScope : 'both'
+                        );
+                        setRequestedReportMode('remaining');
+                        setRequestedReportModeNonce((n) => n + 1);
+                        setActiveTab('reports');
+                      }
+                    : undefined
+                }
                 onNotify={showToast}
               />
             )}
@@ -1593,12 +1628,14 @@ export default function App() {
                 adminContact={adminContact}
                 currentUserName={profile?.fullName || displayUsername}
                 currentUserRole={profile?.role}
+                supervisorScope={permissions.supervisorScope}
                 currentUserPhone={profile?.phone || ''}
                 memberRoleMap={memberRoleMap}
                 unenrolledManagementSubscribers={unenrolledManagementSubscribers}
                 canEnrollManagement={permissions.canManageMembers}
                 onEnrollManagementSubscribers={handleEnrollManagementSubscribers}
                 initialReportMode={requestedReportMode}
+                initialRemainingFundScope={requestedRemainingFundScope}
                 initialReportModeNonce={requestedReportModeNonce}
                 onNotify={showToast}
               />

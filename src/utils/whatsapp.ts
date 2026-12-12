@@ -664,3 +664,210 @@ export function buildRamadanReportMessage(params: {
   lines.push('——————————————', 'تقبل الله طاعاتكم وبارك الله في الجميع.');
   return lines.join('\n');
 }
+
+export type RemainingBalanceFundScope = 'monthly' | 'ramadan' | 'both';
+
+export interface UnpaidMonthBreakdownItem {
+  monthKey: string;
+  expectedAmount: number;
+  paidAmount: number;
+  remainingAmount: number;
+  status: 'partial' | 'unpaid';
+}
+
+export interface SubscriberPeriodRemainingRow {
+  member: FamilyMember;
+  monthlyMonthsCount: number;
+  monthlyPaidMonthsCount: number;
+  monthlyUnpaidMonths: UnpaidMonthBreakdownItem[];
+  monthlyExpected: number;
+  monthlyPaid: number;
+  monthlyRemaining: number;
+  ramadanMonthsCount: number;
+  ramadanPaidMonthsCount: number;
+  ramadanUnpaidMonths: UnpaidMonthBreakdownItem[];
+  ramadanExpected: number;
+  ramadanPaid: number;
+  ramadanRemaining: number;
+  activeMonthsCount: number;
+  activePaidMonthsCount: number;
+  totalUnpaidMonthsCount: number;
+  totalExpected: number;
+  totalPaid: number;
+  totalRemaining: number;
+}
+
+export function getRemainingFundScopeLabel(
+  fundScope: RemainingBalanceFundScope,
+  mainFundName: string
+): string {
+  if (fundScope === 'monthly') return `صندوق الجمع الشهري (${mainFundName})`;
+  if (fundScope === 'ramadan') return RAMADAN_FUND_NAME;
+  return `الصندوق الشهري + ${RAMADAN_FUND_NAME}`;
+}
+
+export function buildSubscriberPeriodRemainingReminderMessage(params: {
+  mainFundName: string;
+  fundScope: RemainingBalanceFundScope;
+  fromMonth: string;
+  toMonth: string;
+  row: SubscriberPeriodRemainingRow;
+  currency: string;
+}): string {
+  const { mainFundName, fundScope, fromMonth, toMonth, row, currency } = params;
+  const isSingleMonth = fromMonth === toMonth;
+  const periodTitle = isSingleMonth
+    ? `شهر ${formatMonthArabic(fromMonth)}`
+    : `الفترة من ${formatMonthArabic(fromMonth)} إلى ${formatMonthArabic(toMonth)}`;
+  const scopeTitle = getRemainingFundScopeLabel(fundScope, mainFundName);
+
+  const lines: string[] = [
+    `السلام عليكم *${row.member.name}*،`,
+    `تذكير لطيف بإجمالي المبالغ المتبقية للسداد في *${scopeTitle}*`,
+    `الفترة: ${periodTitle}`,
+    '——————————————',
+    `• إجمالي المقرر للفترة: ${formatAmount(row.totalExpected, currency)}`,
+    `• إجمالي المدفوع: ${formatAmount(row.totalPaid, currency)}`,
+    `*• إجمالي المبلغ المتبقي للدفع: ${formatAmount(row.totalRemaining, currency)}*`,
+  ];
+
+  if (fundScope === 'both') {
+    lines.push('');
+    lines.push('*تفصيل المتبقي حسب الصندوق:*');
+    if (row.monthlyMonthsCount > 0) {
+      lines.push(
+        `• صندوق الجمع الشهري: متبقي ${formatAmount(row.monthlyRemaining, currency)} (من أصل ${formatAmount(row.monthlyExpected, currency)})`
+      );
+    }
+    if (row.ramadanMonthsCount > 0) {
+      lines.push(
+        `• ${RAMADAN_FUND_NAME}: متبقي ${formatAmount(row.ramadanRemaining, currency)} (من أصل ${formatAmount(row.ramadanExpected, currency)})`
+      );
+    }
+  }
+
+  if ((fundScope === 'monthly' || fundScope === 'both') && row.monthlyUnpaidMonths.length > 0) {
+    lines.push('');
+    lines.push(
+      fundScope === 'both'
+        ? `*الأشهر المتبقية — الجمع الشهري (${row.monthlyUnpaidMonths.length}):*`
+        : `*تفصيل الأشهر المتبقية (${row.monthlyUnpaidMonths.length}):*`
+    );
+    row.monthlyUnpaidMonths.forEach((m) => {
+      const note =
+        m.status === 'partial'
+          ? `متبقي ${formatAmount(m.remainingAmount, currency)} (مدفوع ${formatAmount(m.paidAmount, currency)})`
+          : formatAmount(m.remainingAmount, currency);
+      lines.push(`• ${formatMonthArabic(m.monthKey)}: ${note}`);
+    });
+  }
+
+  if ((fundScope === 'ramadan' || fundScope === 'both') && row.ramadanUnpaidMonths.length > 0) {
+    lines.push('');
+    lines.push(
+      fundScope === 'both'
+        ? `*الأشهر المتبقية — ${RAMADAN_FUND_NAME} (${row.ramadanUnpaidMonths.length}):*`
+        : `*تفصيل الأشهر المتبقية (${row.ramadanUnpaidMonths.length}):*`
+    );
+    row.ramadanUnpaidMonths.forEach((m) => {
+      const note =
+        m.status === 'partial'
+          ? `متبقي ${formatAmount(m.remainingAmount, currency)} (مدفوع ${formatAmount(m.paidAmount, currency)})`
+          : formatAmount(m.remainingAmount, currency);
+      lines.push(`• ${formatMonthArabic(m.monthKey)}: ${note}`);
+    });
+  }
+
+  lines.push('——————————————');
+  lines.push('جزاك الله خيراً على تعاونك والتزامك الدائم.');
+  return lines.join('\n');
+}
+
+export function buildGroupPeriodRemainingReportMessage(params: {
+  mainFundName: string;
+  fundScope: RemainingBalanceFundScope;
+  fromMonth: string;
+  toMonth: string;
+  rows: SubscriberPeriodRemainingRow[];
+  currency: string;
+  onlyWithRemaining?: boolean;
+  memberRoles?: Record<string, ManagementRoleTag>;
+}): string {
+  const {
+    mainFundName,
+    fundScope,
+    fromMonth,
+    toMonth,
+    rows,
+    currency,
+    onlyWithRemaining = true,
+    memberRoles,
+  } = params;
+
+  const isSingleMonth = fromMonth === toMonth;
+  const periodTitle = isSingleMonth
+    ? `شهر ${formatMonthArabic(fromMonth)}`
+    : `من ${formatMonthArabic(fromMonth)} إلى ${formatMonthArabic(toMonth)}`;
+  const scopeTitle = getRemainingFundScopeLabel(fundScope, mainFundName);
+
+  const totalExpected = rows.reduce((s, r) => s + r.totalExpected, 0);
+  const totalPaid = rows.reduce((s, r) => s + r.totalPaid, 0);
+  const totalRemaining = rows.reduce((s, r) => s + r.totalRemaining, 0);
+  const withRemaining = rows.filter((r) => r.totalRemaining > 0);
+  const fullyPaidCount = rows.filter((r) => r.totalRemaining <= 0 && r.totalExpected > 0).length;
+
+  const lines: string[] = [
+    `*كشف المبالغ الإجمالية المتبقية للدفع*`,
+    `الصندوق: ${scopeTitle}`,
+    `الفترة: ${periodTitle}`,
+    '——————————————',
+    `*ملخص الفترة:*`,
+    `• إجمالي المطلوب: ${formatAmount(totalExpected, currency)}`,
+    `• إجمالي المحصّل: ${formatAmount(totalPaid, currency)}`,
+    `*• إجمالي المتبقي للتحصيل: ${formatAmount(totalRemaining, currency)}*`,
+    `• عدد المشتركين المتبقي عليهم: ${withRemaining.length} من ${rows.length} (المسددون بالكامل: ${fullyPaidCount})`,
+  ];
+
+  if (fundScope === 'both') {
+    const monthlyRem = rows.reduce((s, r) => s + r.monthlyRemaining, 0);
+    const ramadanRem = rows.reduce((s, r) => s + r.ramadanRemaining, 0);
+    lines.push(`  - متبقي الجمع الشهري: ${formatAmount(monthlyRem, currency)}`);
+    lines.push(`  - متبقي ${RAMADAN_FUND_NAME}: ${formatAmount(ramadanRem, currency)}`);
+  }
+
+  const targetList = onlyWithRemaining ? withRemaining : rows;
+  if (targetList.length > 0) {
+    lines.push('');
+    lines.push(
+      onlyWithRemaining
+        ? `*قائمة المبالغ المتبقية لكل مشترك (${targetList.length}):*`
+        : `*كشف جميع المشتركين (${targetList.length}):*`
+    );
+    targetList.forEach((row, idx) => {
+      const displayName = formatMemberNameWithRole(row.member, memberRoles);
+      if (row.totalRemaining <= 0) {
+        lines.push(`${idx + 1}. ✓ ${displayName} — مكتمل (${formatAmount(row.totalPaid, currency)})`);
+        return;
+      }
+      const breakdownSuffix =
+        fundScope === 'both' && row.monthlyRemaining > 0 && row.ramadanRemaining > 0
+          ? ` [شهري: ${formatAmount(row.monthlyRemaining, currency)} + رمضان: ${formatAmount(row.ramadanRemaining, currency)}]`
+          : '';
+      const monthsHint =
+        row.totalUnpaidMonthsCount > 0
+          ? ` (${row.totalUnpaidMonthsCount} ${row.totalUnpaidMonthsCount === 1 ? 'شهر متبقٍ' : 'أشهر متبقية'})`
+          : '';
+      lines.push(
+        `${idx + 1}. ${displayName} — *متبقي ${formatAmount(row.totalRemaining, currency)}*${monthsHint}${breakdownSuffix}`
+      );
+    });
+  } else {
+    lines.push('');
+    lines.push('✓ جميع المشتركين أتمّوا سداد المستحقات بالكامل خلال هذه الفترة.');
+  }
+
+  lines.push('——————————————');
+  lines.push('جزاكم الله خيراً وبارك فيكم.');
+  return lines.join('\n');
+}
+

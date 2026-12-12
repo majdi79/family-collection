@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  CalendarRange,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -41,6 +42,7 @@ interface LedgerViewProps {
   onOpenAddMember: () => void;
   onOpenEditMember?: (member: FamilyMember) => void;
   onOpenBereavementReport?: () => void;
+  onOpenRemainingReport?: () => void;
   onLogReminder: (entry: ResolvedMonthEntry) => Promise<void>;
   canManageMembers: boolean;
   canRecordPayments: boolean;
@@ -63,6 +65,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
   onOpenAddMember,
   onOpenEditMember,
   onOpenBereavementReport,
+  onOpenRemainingReport,
   onLogReminder,
   canManageMembers,
   canRecordPayments,
@@ -310,15 +313,29 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
             </div>
           </div>
 
-          {onOpenBereavementReport && (
-            <button
-              type="button"
-              onClick={onOpenBereavementReport}
-              className="h-9 px-3.5 bg-white hover:bg-teal-100/60 border border-teal-300 text-teal-900 text-xs font-semibold rounded-lg inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer self-start md:self-center"
-            >
-              <FileText className="w-3.5 h-3.5 text-teal-700" />
-              <span>تقارير {BEREAVEMENT_FUND_NAME}</span>
-            </button>
+          {(onOpenRemainingReport || onOpenBereavementReport) && (
+            <div className="flex flex-wrap items-center gap-2 shrink-0 self-start md:self-center">
+              {onOpenRemainingReport && (
+                <button
+                  type="button"
+                  onClick={onOpenRemainingReport}
+                  className="h-9 px-3.5 bg-red-50 hover:bg-red-100 border border-red-200 text-red-900 text-xs font-semibold rounded-lg inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <CalendarRange className="w-3.5 h-3.5 text-red-700" />
+                  <span>المبالغ المتبقية لفترة</span>
+                </button>
+              )}
+              {onOpenBereavementReport && (
+                <button
+                  type="button"
+                  onClick={onOpenBereavementReport}
+                  className="h-9 px-3.5 bg-white hover:bg-teal-100/60 border border-teal-300 text-teal-900 text-xs font-semibold rounded-lg inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <FileText className="w-3.5 h-3.5 text-teal-700" />
+                  <span>تقارير {BEREAVEMENT_FUND_NAME}</span>
+                </button>
+              )}
+            </div>
           )}
         </div>
       )}

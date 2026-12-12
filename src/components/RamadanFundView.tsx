@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  CalendarRange,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -72,6 +73,7 @@ interface RamadanFundViewProps {
     settings: { memberId: string; isEnrolled: boolean; monthlyAmount: number }[]
   ) => Promise<void>;
   onOpenRamadanReport?: () => void;
+  onOpenRemainingReport?: () => void;
   onNotify: (msg: string) => void;
 }
 
@@ -99,6 +101,7 @@ export const RamadanFundView: React.FC<RamadanFundViewProps> = ({
   onSaveRamadanPayment,
   onSaveRamadanSettings,
   onOpenRamadanReport,
+  onOpenRemainingReport,
   onNotify,
 }) => {
   const currentMonth = getCurrentMonthKey();
@@ -516,6 +519,16 @@ export const RamadanFundView: React.FC<RamadanFundViewProps> = ({
               >
                 <SlidersHorizontal className="w-4 h-4" />
                 <span>تحديد المشتركين وتعديل المبالغ</span>
+              </button>
+            )}
+            {onOpenRemainingReport && !isPersonalScopeOnly && (
+              <button
+                type="button"
+                onClick={onOpenRemainingReport}
+                className="h-10 px-3.5 bg-red-50 hover:bg-red-100 border border-red-200 text-red-900 text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <CalendarRange className="w-4 h-4 text-red-700" />
+                <span>المبالغ المتبقية لفترة</span>
               </button>
             )}
             {onOpenRamadanReport && !isPersonalScopeOnly && (

@@ -6,6 +6,7 @@ import {
   MonthlyPayment,
   RamadanMemberSetting,
   RamadanPayment,
+  SupervisorScope,
   UserFund,
   UserRole,
 } from '../types';
@@ -40,6 +41,7 @@ import {
   GroupPeriodMemberSummary,
   RamadanMemberPeriodSummary,
   RamadanMonthSummaryRow,
+  RemainingBalanceFundScope,
 } from '../utils/whatsapp';
 import { ROLE_LABELS } from '../utils/permissions';
 import type { AdminWhatsAppContact, ManagementSubscriber } from '../supabase';
@@ -55,6 +57,7 @@ import {
   ManagementRoleKey,
 } from './ManagementEnrollmentBanner';
 import { RamadanFundReportSection } from './RamadanFundReportSection';
+import { RemainingBalancesReportSection } from './RemainingBalancesReportSection';
 
 interface ReportsViewProps {
   fund: UserFund;
@@ -73,6 +76,7 @@ interface ReportsViewProps {
   adminContact?: AdminWhatsAppContact | null;
   currentUserName?: string;
   currentUserRole?: UserRole;
+  supervisorScope?: SupervisorScope;
   currentUserPhone?: string;
   memberRoleMap?: Record<string, ManagementRoleKey>;
   unenrolledManagementSubscribers?: ManagementSubscriber[];
@@ -82,6 +86,7 @@ interface ReportsViewProps {
     startMonth: string;
   }) => Promise<void>;
   initialReportMode?: ReportMode;
+  initialRemainingFundScope?: RemainingBalanceFundScope;
   initialReportModeNonce?: number;
   onNotify: (msg: string) => void;
 }
@@ -89,6 +94,7 @@ interface ReportsViewProps {
 export type ReportMode =
   | 'monthly'
   | 'period'
+  | 'remaining'
   | 'individual'
   | 'detailed'
   | 'bereavement'
@@ -112,12 +118,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   adminContact = null,
   currentUserName = '',
   currentUserRole,
+  supervisorScope,
   currentUserPhone = '',
   memberRoleMap = {},
   unenrolledManagementSubscribers = [],
   canEnrollManagement = false,
   onEnrollManagementSubscribers,
   initialReportMode,
+  initialRemainingFundScope,
   initialReportModeNonce = 0,
   onNotify,
 }) => {
@@ -984,6 +992,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 [
                   { id: 'monthly', label: 'تقرير شهري' },
                   { id: 'period', label: 'تقرير لفترة محددة' },
+                  { id: 'remaining', label: 'المبالغ المتبقية للفترة' },
                   { id: 'individual', label: 'تقرير فردي' },
                   { id: 'detailed', label: 'تقرير مفصل' },
                   { id: 'bereavement', label: BEREAVEMENT_FUND_NAME },
@@ -1444,6 +1453,30 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             أو أضف نفسك في تبويب «أفراد العائلة» ثم اربط حسابك من «الإدارة والسجل ← إدارة المستخدمين».
           </p>
         </div>
+      ) : effectiveMode === 'remaining' && !personalOnly ? (
+        <RemainingBalancesReportSection
+          fund={fund}
+          members={members}
+          payments={payments}
+          ramadanPayments={ramadanPayments}
+          ramadanSettings={ramadanSettings}
+          fromMonth={effectiveFrom}
+          toMonth={effectiveTo}
+          rangeMonths={rangeMonths}
+          currentUserRole={currentUserRole}
+          supervisorScope={supervisorScope}
+          initialFundScope={initialRemainingFundScope}
+          initialScopeNonce={initialReportModeNonce}
+          canExportExcel={canExportExcel}
+          canSendMonthlyReminders={canSendWhatsAppReports}
+          canSendRamadanReminders={canSendRamadanWhatsAppReports ?? canSendWhatsAppReports}
+          memberRoleMap={memberRoleMap}
+          onSelectIndividualMember={(memberId) => {
+            setSelectedMemberId(memberId);
+            setMode('individual');
+          }}
+          onNotify={onNotify}
+        />
       ) : effectiveMode === 'ramadan' && !personalOnly ? (
         <RamadanFundReportSection
           fund={fund}
