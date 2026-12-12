@@ -374,7 +374,7 @@ export const ReceiptUploadModal: React.FC<ReceiptUploadModalProps> = ({
                     maxLength={FIELD_LIMITS.NOTE_MAX}
                     value={note}
                     onChange={(e) => setNote(e.target.value)}
-                    placeholder="مثال: تحويل بنفست / فوري"
+                    placeholder="مثال: تحويل بنفت / فوري"
                     className="w-full h-11 px-3 rounded-xl border border-slate-300 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-teal-700"
                   />
                 </div>
