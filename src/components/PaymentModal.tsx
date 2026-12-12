@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Download, Paperclip, Trash2, Upload, X } from 'lucide-react';
+import { CalendarPlus, Download, Paperclip, Trash2, Upload, X } from 'lucide-react';
 import { FIELD_LIMITS, PaymentAttachment } from '../types';
 import {
   formatAmount,
@@ -16,6 +16,7 @@ interface PaymentModalProps {
   canUploadAttachments: boolean;
   canDeleteAttachments: boolean;
   onClose: () => void;
+  onSwitchToAdvancePayment?: (memberId: string, monthKey: string) => void;
   onSave: (data: {
     memberId: string;
     monthKey: string;
@@ -45,6 +46,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   canUploadAttachments,
   canDeleteAttachments,
   onClose,
+  onSwitchToAdvancePayment,
   onSave,
   onUploadAttachment,
   onDownloadAttachment,
@@ -179,6 +181,28 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
           {error && (
             <div className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-4 py-3">
               {error}
+            </div>
+          )}
+
+          {canRecordPayments && onSwitchToAdvancePayment && (
+            <div className="bg-teal-50/80 border border-teal-200 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="text-xs text-teal-950">
+                {paidNum > expectedNum && expectedNum > 0 ? (
+                  <span>
+                    <strong>المبلغ المدخل أكبر من اشتراك شهر واحد:</strong> يمكنك توزيعه تلقائياً كدفعة مقدمة على الأشهر المقبلة.
+                  </span>
+                ) : (
+                  <span>هل يرغب المشترك في سداد اشتراك عدة أشهر مقبلة مقدماً؟</span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => onSwitchToAdvancePayment(entry.member.id, entry.monthKey)}
+                className="h-9 px-3.5 bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold rounded-lg inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <CalendarPlus className="w-3.5 h-3.5 shrink-0" />
+                <span>دفع مقدم لأشهر مقبلة</span>
+              </button>
             </div>
           )}
 

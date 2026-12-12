@@ -363,6 +363,28 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     return validStarts[0] || currentMonth;
   }, [personalOnly, isMyReportMode, selectedMember, members, currentMonth]);
 
+  const latestAdvancePaidMonth = useMemo(() => {
+    const scopedMemberId = isIndividualScope ? selectedMember?.id || null : null;
+    if (isIndividualScope && !scopedMemberId) return null;
+
+    let maxMonth: string | null = null;
+    const considerRecord = (memberId: string, monthKey: string, paidAmount: number) => {
+      if (paidAmount <= 0 || monthKey <= currentMonth) return;
+      if (scopedMemberId && memberId !== scopedMemberId) return;
+      if (!maxMonth || monthKey > maxMonth) {
+        maxMonth = monthKey;
+      }
+    };
+
+    if (effectiveMode !== 'ramadan') {
+      payments.forEach((p) => considerRecord(p.memberId, p.monthKey, p.paidAmount));
+    }
+    if (effectiveMode === 'ramadan' || effectiveMode === 'remaining') {
+      ramadanPayments.forEach((p) => considerRecord(p.memberId, p.monthKey, p.paidAmount));
+    }
+    return maxMonth;
+  }, [isIndividualScope, selectedMember, effectiveMode, payments, ramadanPayments, currentMonth]);
+
   // Detailed Report Entries (strictly isolated to selectedMember when personalOnly or my-report)
   const detailedEntries = useMemo(() => {
     const normalizedQuery = detailedSearchQuery.trim().toLowerCase();
@@ -1065,12 +1087,24 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 type="button"
                 onClick={() => {
                   setFromMonth(earliestStartMonth);
-                  setToMonth(currentMonth);
+                  setToMonth(latestAdvancePaidMonth || currentMonth);
                 }}
                 className="px-2.5 py-1.5 text-xs bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
               >
                 منذ البداية
               </button>
+              {latestAdvancePaidMonth && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFromMonth(currentMonth);
+                    setToMonth(latestAdvancePaidMonth);
+                  }}
+                  className="px-2.5 py-1.5 text-xs bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  المدفوع مقدماً (حتى {formatMonthArabic(latestAdvancePaidMonth)})
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -1734,7 +1768,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     {individualEntries.map((entry) => (
                       <tr key={entry.monthKey}>
                         <td className="px-5 py-3 font-medium text-slate-900">
-                          <div>{formatMonthArabic(entry.monthKey)}</div>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span>{formatMonthArabic(entry.monthKey)}</span>
+                            {entry.monthKey > currentMonth && entry.paidAmount > 0 && (
+                              <span className="inline-flex items-center text-[10px] font-medium px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                مدفوع مقدماً
+                              </span>
+                            )}
+                          </div>
                           {(entry.paidDate || entry.note) && (
                             <div className="text-xs text-slate-500 font-normal mt-0.5">
                               {[

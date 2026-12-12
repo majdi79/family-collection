@@ -2053,6 +2053,196 @@ export async function handleSaveRamadanPayment(
     };
   }
 
+  // Mode 1b: Batch advance payments across multiple upcoming months (up to 36 months)
+  if (body.mode === 'save-batch-payments') {
+    const batchMemberId = typeof body.memberId === 'string' ? body.memberId.trim() : '';
+    if (!UUID_RE.test(batchMemberId)) {
+      return { status: 400, body: { error: 'معرّف المشترك غير صالح.' } };
+    }
+
+    const rawItems = Array.isArray(body.items) ? body.items : [];
+    if (rawItems.length === 0 || rawItems.length > 36) {
+      return {
+        status: 400,
+        body: { error: 'يرجى تحديد ما بين شهر واحد و36 شهراً للدفع المقدم.' },
+      };
+    }
+
+    const { data: batchMemberRow, error: batchMemberErr } = await auth.adminClient
+      .from('family_members')
+      .select('id, name')
+      .eq('id', batchMemberId)
+      .maybeSingle();
+
+    if (batchMemberErr || !batchMemberRow) {
+      return { status: 404, body: { error: 'لم يتم العثور على سجل المشترك المطلوب.' } };
+    }
+
+    const batchMemberName = sanitizeText(batchMemberRow.name, 80) || 'مشترك';
+    const nowIso = new Date().toISOString();
+
+    const validatedBatch: Array<{
+      monthKey: string;
+      expectedAmount: number;
+      paidAmount: number;
+      status: 'paid' | 'partial' | 'unpaid';
+      paidDate: string;
+      note: string;
+    }> = [];
+
+    const seenMonths = new Set<string>();
+    for (const rawItem of rawItems) {
+      if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) {
+        return { status: 400, body: { error: 'بيانات أحد أشهر الدفع المقدم غير صالحة.' } };
+      }
+      const rec = rawItem as Record<string, unknown>;
+      const mKey = typeof rec.monthKey === 'string' ? rec.monthKey.trim() : '';
+      if (!MONTH_KEY_RE.test(mKey)) {
+        return { status: 400, body: { error: `صيغة الشهر غير صالحة (${mKey}).` } };
+      }
+      if (seenMonths.has(mKey)) continue;
+      seenMonths.add(mKey);
+
+      const expRaw = Number(rec.expectedAmount ?? RAMADAN_DEFAULT_AMOUNT_SERVER);
+      const paidRaw = Number(rec.paidAmount ?? 0);
+      if (!Number.isFinite(expRaw) || expRaw < 0 || expRaw > 1000000) {
+        return { status: 400, body: { error: 'المبلغ المقرر لأحد الأشهر غير صالح.' } };
+      }
+      if (!Number.isFinite(paidRaw) || paidRaw < 0 || paidRaw > 1000000) {
+        return { status: 400, body: { error: 'المبلغ المدفوع لأحد الأشهر غير صالح.' } };
+      }
+
+      const expAmt = Math.round(expRaw * 1000) / 1000;
+      const paidAmt = Math.round(paidRaw * 1000) / 1000;
+      const itemStatus = computeServerPaymentStatus(paidAmt, expAmt);
+      const rawDate = typeof rec.paidDate === 'string' ? rec.paidDate.trim() : '';
+      if (!DATE_STR_RE.test(rawDate)) {
+        return { status: 400, body: { error: 'صيغة تاريخ الدفع غير صالحة.' } };
+      }
+
+      validatedBatch.push({
+        monthKey: mKey,
+        expectedAmount: expAmt,
+        paidAmount: paidAmt,
+        status: itemStatus,
+        paidDate: itemStatus === 'unpaid' ? '' : rawDate,
+        note: sanitizeText(rec.note, 160),
+      });
+    }
+
+    const totalBatchPaid =
+      Math.round(validatedBatch.reduce((s, i) => s + i.paidAmount, 0) * 1000) / 1000;
+    const firstMonth = validatedBatch[0]?.monthKey || '';
+    const lastMonth = validatedBatch[validatedBatch.length - 1]?.monthKey || firstMonth;
+    const batchSummary = `تسجيل دفع مقدم لصندوق شهر رمضان (${validatedBatch.length} ${
+      validatedBatch.length === 1 ? 'شهر' : 'أشهر'
+    }: ${firstMonth} إلى ${lastMonth}): ${batchMemberName} (إجمالي ${totalBatchPaid} د.ب)`;
+
+    const tablePayloads = validatedBatch.map((item) => ({
+      member_id: batchMemberId,
+      month_key: item.monthKey,
+      expected_amount: item.expectedAmount,
+      paid_amount: item.paidAmount,
+      status: item.status,
+      paid_date: item.paidDate,
+      note: item.note,
+      recorded_by: auth.actor.id,
+      updated_by: auth.actor.id,
+      updated_at: nowIso,
+    }));
+
+    const { data: upsertedRows, error: batchUpsertErr } = await auth.adminClient
+      .from('ramadan_payments')
+      .upsert(tablePayloads, { onConflict: 'member_id,month_key' })
+      .select('*');
+
+    if (!batchUpsertErr && upsertedRows) {
+      await logAdminActivity(
+        auth.adminClient,
+        auth.actor,
+        'update',
+        'ramadan_payment_batch',
+        batchMemberId,
+        batchSummary,
+        {
+          memberId: batchMemberId,
+          monthsCount: validatedBatch.length,
+          fromMonth: firstMonth,
+          toMonth: lastMonth,
+          totalPaid: totalBatchPaid,
+        }
+      );
+
+      const mappedPayments = (upsertedRows as Record<string, unknown>[])
+        .map((r) => mapRamadanTableRow(r))
+        .filter((p): p is ServerRamadanPayment => p !== null);
+
+      return {
+        status: 200,
+        body: { payments: mappedPayments },
+      };
+    }
+
+    if (batchUpsertErr && !isMissingRamadanSchemaError(batchUpsertErr)) {
+      return {
+        status: 500,
+        body: { error: `تعذّر حفظ الدفعات المقدمة لصندوق شهر رمضان: ${batchUpsertErr.message}` },
+      };
+    }
+
+    // Fallback durable persistence on activity_logs when ramadan_payments table isn't migrated yet
+    const logPayloads = validatedBatch.map((item) => {
+      const entityKey = `${batchMemberId}_${item.monthKey}`;
+      return {
+        actor_id: auth.actor.id,
+        actor_name: auth.actor.full_name || auth.actor.username || 'مدير النظام',
+        actor_role: auth.actor.role,
+        action: 'update',
+        entity_type: 'ramadan_payment',
+        entity_id: entityKey,
+        summary: `تسجيل دفع مقدم لصندوق شهر رمضان (${item.monthKey}): ${batchMemberName} (${item.paidAmount} د.ب)`,
+        metadata: {
+          memberId: batchMemberId,
+          monthKey: item.monthKey,
+          expectedAmount: item.expectedAmount,
+          paidAmount: item.paidAmount,
+          status: item.status,
+          paidDate: item.paidDate,
+          note: item.note,
+          lastRemindedAt: null,
+          recordedBy: auth.actor.id,
+          updatedBy: auth.actor.id,
+          updatedAt: nowIso,
+        },
+      };
+    });
+
+    const { data: insertedLogs, error: batchLogErr } = await auth.adminClient
+      .from('activity_logs')
+      .insert(logPayloads)
+      .select('id, entity_id, metadata, created_at');
+
+    if (batchLogErr || !insertedLogs) {
+      return {
+        status: 500,
+        body: {
+          error: `تعذّر حفظ الدفعات المقدمة لصندوق شهر رمضان: ${
+            batchLogErr?.message || 'خطأ غير معروف'
+          }`,
+        },
+      };
+    }
+
+    const fallbackPayments = (insertedLogs as Record<string, unknown>[])
+      .map((r) => mapActivityLogToRamadanPayment(r))
+      .filter((p): p is ServerRamadanPayment => p !== null);
+
+    return {
+      status: 200,
+      body: { payments: fallbackPayments },
+    };
+  }
+
   // Mode 2: Save monthly Ramadan payment (YYYY-MM)
   const memberId = typeof body.memberId === 'string' ? body.memberId.trim() : '';
   if (!UUID_RE.test(memberId)) {

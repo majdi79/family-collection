@@ -60,6 +60,10 @@ const MemberStatementModal = lazy(() =>
 const SettingsModal = lazy(() =>
   import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
 );
+const AdvancePaymentModal = lazy(() =>
+  import('./components/AdvancePaymentModal').then((m) => ({ default: m.AdvancePaymentModal }))
+);
+import type { AdvanceTargetFund } from './components/AdvancePaymentModal';
 import {
   AdminWhatsAppContact,
   changeOwnPassword,
@@ -80,6 +84,8 @@ import {
   ManagementSubscriber,
   mapAuthErrorToArabic,
   recordReminderSent,
+  saveBatchMonthlyPayments,
+  saveBatchRamadanPayments,
   saveMonthlyPayment,
   saveRamadanMemberSettings,
   saveRamadanPayment,
@@ -209,6 +215,17 @@ export default function App() {
   const [paymentModalEntry, setPaymentModalEntry] = useState<ResolvedMonthEntry | null>(null);
   const [statementMember, setStatementMember] = useState<FamilyMember | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [advanceModalState, setAdvanceModalState] = useState<{
+    open: boolean;
+    memberId: string | null;
+    startMonth: string;
+    targetFund: AdvanceTargetFund;
+  }>({
+    open: false,
+    memberId: null,
+    startMonth: getCurrentMonthKey(),
+    targetFund: 'monthly',
+  });
 
   // Toast feedback
   const [toast, setToast] = useState<string | null>(null);
@@ -1137,6 +1154,66 @@ export default function App() {
     await loadWorkspaceData(user, false);
   };
 
+  const handleSaveAdvancePayments = async (payload: {
+    member: FamilyMember;
+    targetFund: AdvanceTargetFund;
+    paidDate: string;
+    note: string;
+    monthlyItems: Array<{
+      monthKey: string;
+      expectedAmount: number;
+      paidAmount: number;
+      paidDate: string;
+      note: string;
+      existingPayment?: MonthlyPayment;
+    }>;
+    ramadanItems: Array<{
+      monthKey: string;
+      expectedAmount: number;
+      paidAmount: number;
+      paidDate: string;
+      note: string;
+    }>;
+  }) => {
+    if (payload.monthlyItems.length > 0 && !permissions.canRecordPayments) {
+      throw new Error('صلاحيتك لا تسمح بتسجيل دفعات صندوق الجمع الشهري.');
+    }
+    if (payload.ramadanItems.length > 0 && !permissions.canRecordRamadanPayments) {
+      throw new Error('نطاق إشرافك لا يشمل تسجيل دفعات صندوق شهر رمضان.');
+    }
+
+    const tasks: Promise<unknown>[] = [];
+    if (payload.monthlyItems.length > 0) {
+      tasks.push(
+        saveBatchMonthlyPayments(user.id, {
+          memberId: payload.member.id,
+          items: payload.monthlyItems,
+        })
+      );
+    }
+    if (payload.ramadanItems.length > 0) {
+      tasks.push(
+        saveBatchRamadanPayments({
+          memberId: payload.member.id,
+          items: payload.ramadanItems,
+        })
+      );
+    }
+
+    await Promise.all(tasks);
+
+    const distinctMonths = new Set<string>();
+    payload.monthlyItems.forEach((i) => distinctMonths.add(i.monthKey));
+    payload.ramadanItems.forEach((i) => distinctMonths.add(i.monthKey));
+
+    showToast(
+      `تم تسجيل الدفع المقدم لـ ${payload.member.name} لعدد ${distinctMonths.size} ${
+        distinctMonths.size === 1 ? 'شهر' : 'أشهر'
+      } بنجاح.`
+    );
+    await loadWorkspaceData(user, false);
+  };
+
   const handleLogReminder = async (entry: ResolvedMonthEntry) => {
     if (!permissions.canSendReminders) return;
     try {
@@ -1507,6 +1584,18 @@ export default function App() {
                     }
                   : undefined
               }
+              onOpenAdvancePayment={
+                permissions.canRecordPayments
+                  ? (targetMemberId) => {
+                      setAdvanceModalState({
+                        open: true,
+                        memberId: targetMemberId ?? null,
+                        startMonth: selectedMonth,
+                        targetFund: 'monthly',
+                      });
+                    }
+                  : undefined
+              }
               onLogReminder={handleLogReminder}
             />
           )}
@@ -1551,6 +1640,18 @@ export default function App() {
                         setRequestedReportMode('remaining');
                         setRequestedReportModeNonce((n) => n + 1);
                         setActiveTab('reports');
+                      }
+                    : undefined
+                }
+                onOpenAdvancePayment={
+                  permissions.canRecordRamadanPayments
+                    ? (targetMemberId) => {
+                        setAdvanceModalState({
+                          open: true,
+                          memberId: targetMemberId ?? null,
+                          startMonth: selectedMonth,
+                          targetFund: 'ramadan',
+                        });
                       }
                     : undefined
                 }
@@ -1747,10 +1848,46 @@ export default function App() {
             canUploadAttachments={permissions.canUploadAttachments}
             canDeleteAttachments={permissions.canDeleteAttachments}
             onClose={() => setPaymentModalEntry(null)}
+            onSwitchToAdvancePayment={
+              permissions.canRecordPayments
+                ? (targetMemberId, targetMonthKey) => {
+                    setPaymentModalEntry(null);
+                    setAdvanceModalState({
+                      open: true,
+                      memberId: targetMemberId,
+                      startMonth: targetMonthKey,
+                      targetFund: 'monthly',
+                    });
+                  }
+                : undefined
+            }
             onSave={handleSavePayment}
             onUploadAttachment={handleUploadAttachment}
             onDownloadAttachment={handleDownloadAttachment}
             onDeleteAttachment={handleDeleteAttachment}
+          />
+        )}
+
+        {advanceModalState.open && (
+          <AdvancePaymentModal
+            open={advanceModalState.open}
+            fund={activeFund}
+            members={scopedMembers}
+            payments={scopedPayments}
+            ramadanPayments={scopedRamadanPayments}
+            ramadanSettings={scopedRamadanSettings}
+            initialMemberId={advanceModalState.memberId}
+            initialStartMonth={advanceModalState.startMonth}
+            initialTargetFund={advanceModalState.targetFund}
+            canRecordMonthlyPayments={permissions.canRecordPayments}
+            canRecordRamadanPayments={permissions.canRecordRamadanPayments}
+            onClose={() =>
+              setAdvanceModalState((prev) => ({
+                ...prev,
+                open: false,
+              }))
+            }
+            onSaveAdvancePayments={handleSaveAdvancePayments}
           />
         )}
 

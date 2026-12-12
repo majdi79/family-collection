@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  CalendarPlus,
   CalendarRange,
   Check,
   ChevronLeft,
@@ -20,6 +21,7 @@ import {
   formatAmount,
   formatMonthArabic,
   formatShortDateArabic,
+  getAdvancePaymentSummary,
   getCurrentMonthKey,
   getStatusLabelArabic,
   isMemberApplicableForMonth,
@@ -43,6 +45,7 @@ interface LedgerViewProps {
   onOpenEditMember?: (member: FamilyMember) => void;
   onOpenBereavementReport?: () => void;
   onOpenRemainingReport?: () => void;
+  onOpenAdvancePayment?: (memberId?: string) => void;
   onLogReminder: (entry: ResolvedMonthEntry) => Promise<void>;
   canManageMembers: boolean;
   canRecordPayments: boolean;
@@ -66,6 +69,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
   onOpenEditMember,
   onOpenBereavementReport,
   onOpenRemainingReport,
+  onOpenAdvancePayment,
   onLogReminder,
   canManageMembers,
   canRecordPayments,
@@ -192,7 +196,17 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
           </button>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {canRecordPayments && onOpenAdvancePayment && members.length > 0 && (
+            <button
+              type="button"
+              onClick={() => onOpenAdvancePayment()}
+              className="h-10 px-3.5 bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <CalendarPlus className="w-4 h-4 shrink-0" />
+              <span>دفع مقدم لأشهر مقبلة</span>
+            </button>
+          )}
           {selectedMonth !== currentMonth && (
             <button
               type="button"
@@ -441,6 +455,11 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                       });
                       const waUrl = getWhatsAppUrl(reminderText, entry.member.phone);
                       const isBusy = busyMemberId === entry.member.id;
+                      const advanceSummary = getAdvancePaymentSummary(
+                        entry.member.id,
+                        selectedMonth,
+                        payments
+                      );
 
                       return (
                         <tr key={entry.member.id} className="hover:bg-slate-50/80 transition-colors">
@@ -455,6 +474,11 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                                   {entry.member.name}
                                 </span>
                                 <ManagementRoleBadge role={memberRoleMap[entry.member.id]} />
+                                {advanceSummary.latestPaidMonth && (
+                                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800">
+                                    مدفوع مقدماً حتى {formatMonthArabic(advanceSummary.latestPaidMonth)}
+                                  </span>
+                                )}
                               </div>
                               <div className="text-xs text-slate-500 mt-0.5">
                                 {[
@@ -500,7 +524,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                           </td>
 
                           <td className="px-5 py-3.5">
-                            <div className="flex items-center justify-end gap-2">
+                            <div className="flex items-center justify-end gap-1.5">
                               {canRecordPayments && entry.status !== 'paid' && (
                                 <button
                                   type="button"
@@ -510,6 +534,18 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                                 >
                                   <Check className="w-3.5 h-3.5" />
                                   <span>{isBusy ? 'جارٍ...' : 'تسجيل دفع'}</span>
+                                </button>
+                              )}
+
+                              {canRecordPayments && onOpenAdvancePayment && (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenAdvancePayment(entry.member.id)}
+                                  title="تسجيل دفع مقدم لأشهر مقبلة"
+                                  className="h-9 px-2.5 bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-900 text-xs font-semibold rounded-lg inline-flex items-center gap-1 transition-colors whitespace-nowrap cursor-pointer"
+                                >
+                                  <CalendarPlus className="w-3.5 h-3.5 text-teal-700" />
+                                  <span>مقدم</span>
                                 </button>
                               )}
 
@@ -585,6 +621,11 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                   });
                   const waUrl = getWhatsAppUrl(reminderText, entry.member.phone);
                   const isBusy = busyMemberId === entry.member.id;
+                  const advanceSummary = getAdvancePaymentSummary(
+                    entry.member.id,
+                    selectedMonth,
+                    payments
+                  );
 
                   return (
                     <div key={entry.member.id} className="p-4 space-y-3">
@@ -615,6 +656,13 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                             {entry.member.relation ? ` · ${entry.member.relation}` : ''}
                             {entry.note ? ` · ${entry.note}` : ''}
                           </div>
+                          {advanceSummary.latestPaidMonth && (
+                            <div className="mt-1">
+                              <span className="inline-block text-[11px] font-semibold px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800">
+                                مدفوع مقدماً حتى {formatMonthArabic(advanceSummary.latestPaidMonth)}
+                              </span>
+                            </div>
+                          )}
                         </button>
 
                         <div className="text-left shrink-0" dir="ltr">
@@ -628,16 +676,27 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                       </div>
 
                       <div className="space-y-2">
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           {canRecordPayments && entry.status !== 'paid' && (
                             <button
                               type="button"
                               disabled={isBusy}
                               onClick={() => handleQuickPay(entry)}
-                              className="flex-1 min-h-[44px] px-3 bg-teal-700 active:bg-teal-800 disabled:opacity-50 text-white text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                              className="flex-1 min-w-[120px] min-h-[44px] px-3 bg-teal-700 active:bg-teal-800 disabled:opacity-50 text-white text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
                             >
                               <Check className="w-4 h-4 shrink-0" />
                               <span>{isBusy ? 'جارٍ الحفظ...' : 'تأكيد الدفع'}</span>
+                            </button>
+                          )}
+
+                          {canRecordPayments && onOpenAdvancePayment && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenAdvancePayment(entry.member.id)}
+                              className="flex-1 min-w-[110px] min-h-[44px] px-3 bg-teal-50 active:bg-teal-100 border border-teal-200 text-teal-900 text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                            >
+                              <CalendarPlus className="w-4 h-4 shrink-0 text-teal-700" />
+                              <span>دفع مقدم</span>
                             </button>
                           )}
 
@@ -645,7 +704,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                             type="button"
                             onClick={() => onOpenPaymentModal(entry)}
                             className={`${
-                              !canRecordPayments || entry.status === 'paid' ? 'flex-1' : 'min-w-[96px]'
+                              !canRecordPayments ? 'flex-1' : 'min-w-[96px] flex-1 sm:flex-initial'
                             } min-h-[44px] px-3.5 bg-slate-100 active:bg-slate-200 text-slate-800 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap`}
                           >
                             <Edit3 className="w-4 h-4 shrink-0" />

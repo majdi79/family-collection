@@ -1067,6 +1067,55 @@ export async function saveMonthlyPayment(
   return mapPaymentRow(saved as Record<string, unknown>);
 }
 
+export async function saveBatchMonthlyPayments(
+  userId: string,
+  params: {
+    memberId: string;
+    items: Array<{
+      monthKey: string;
+      expectedAmount: number;
+      paidAmount: number;
+      paidDate: string;
+      note: string;
+      existingPayment?: MonthlyPayment;
+    }>;
+  }
+): Promise<MonthlyPayment[]> {
+  if (params.items.length === 0) return [];
+  const client = requireClient();
+
+  const payloads = params.items.map((item) => {
+    const expected = Math.max(
+      0,
+      Math.min(FIELD_LIMITS.AMOUNT_MAX, Number(item.expectedAmount) || 0)
+    );
+    const paid = Math.max(0, Math.min(FIELD_LIMITS.AMOUNT_MAX, Number(item.paidAmount) || 0));
+    const status = computePaymentStatus(paid, expected);
+    return {
+      member_id: params.memberId,
+      month_key: item.monthKey,
+      expected_amount: expected,
+      paid_amount: paid,
+      status,
+      paid_date: status === 'unpaid' ? '' : item.paidDate,
+      note: item.note.trim().slice(0, FIELD_LIMITS.NOTE_MAX),
+      last_reminded_at: item.existingPayment?.lastRemindedAt ?? null,
+      recorded_by: item.existingPayment?.recordedBy ?? userId,
+      updated_by: userId,
+    };
+  });
+
+  const { data: savedRows, error } = await client
+    .from('monthly_payments')
+    .upsert(payloads, { onConflict: 'member_id,month_key' })
+    .select('*');
+
+  if (error) {
+    throw new Error(`تعذّر حفظ الدفعات المقدمة: ${error.message}`);
+  }
+  return (savedRows ?? []).map((row) => mapPaymentRow(row as Record<string, unknown>));
+}
+
 export async function recordReminderSent(
   userId: string,
   member: FamilyMember,
@@ -1770,6 +1819,31 @@ export async function saveRamadanPayment(params: {
     }
   );
   return res.payment;
+}
+
+export async function saveBatchRamadanPayments(params: {
+  memberId: string;
+  items: Array<{
+    monthKey: string;
+    expectedAmount: number;
+    paidAmount: number;
+    paidDate: string;
+    note: string;
+  }>;
+}): Promise<RamadanPayment[]> {
+  if (params.items.length === 0) return [];
+  const res = await callAuthenticatedApi<{ payments?: RamadanPayment[] }>(
+    '/api/account/ramadan-payments',
+    {
+      method: 'POST',
+      body: {
+        mode: 'save-batch-payments',
+        memberId: params.memberId,
+        items: params.items,
+      },
+    }
+  );
+  return Array.isArray(res.payments) ? res.payments : [];
 }
 
 export async function saveRamadanMemberSettings(

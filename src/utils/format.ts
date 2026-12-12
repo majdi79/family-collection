@@ -399,3 +399,41 @@ export function resolveMemberRamadanEntry(
     note: payment?.note ?? '',
   };
 }
+
+/**
+ * Finds the furthest future monthKey (> referenceMonthKey) where a subscriber already has
+ * a paid (or partial) payment recorded, plus the count of advance-paid future months.
+ */
+export function getAdvancePaymentSummary(
+  memberId: string,
+  referenceMonthKey: string,
+  payments: ReadonlyArray<{
+    memberId: string;
+    monthKey: string;
+    paidAmount: number;
+    status: PaymentStatus;
+  }>
+): { latestPaidMonth: string | null; futurePaidMonthsCount: number; futurePartialMonthsCount: number } {
+  let latestPaidMonth: string | null = null;
+  let futurePaidMonthsCount = 0;
+  let futurePartialMonthsCount = 0;
+
+  for (const p of payments) {
+    if (p.memberId !== memberId) continue;
+    if (p.monthKey <= referenceMonthKey) continue;
+    if (p.paidAmount <= 0) continue;
+
+    if (p.status === 'paid') {
+      futurePaidMonthsCount += 1;
+    } else if (p.status === 'partial') {
+      futurePartialMonthsCount += 1;
+    }
+
+    if (!latestPaidMonth || p.monthKey > latestPaidMonth) {
+      latestPaidMonth = p.monthKey;
+    }
+  }
+
+  return { latestPaidMonth, futurePaidMonthsCount, futurePartialMonthsCount };
+}
+

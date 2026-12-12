@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  CalendarPlus,
   CalendarRange,
   Check,
   ChevronLeft,
@@ -28,6 +29,7 @@ import {
   formatAmount,
   formatMonthArabic,
   formatShortDateArabic,
+  getAdvancePaymentSummary,
   getCurrentMonthKey,
   getStatusLabelArabic,
   getTodayIsoDate,
@@ -74,6 +76,7 @@ interface RamadanFundViewProps {
   ) => Promise<void>;
   onOpenRamadanReport?: () => void;
   onOpenRemainingReport?: () => void;
+  onOpenAdvancePayment?: (memberId?: string) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -102,6 +105,7 @@ export const RamadanFundView: React.FC<RamadanFundViewProps> = ({
   onSaveRamadanSettings,
   onOpenRamadanReport,
   onOpenRemainingReport,
+  onOpenAdvancePayment,
   onNotify,
 }) => {
   const currentMonth = getCurrentMonthKey();
@@ -511,6 +515,16 @@ export const RamadanFundView: React.FC<RamadanFundViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {canRecordPayments && !isPersonalScopeOnly && members.length > 0 && onOpenAdvancePayment && (
+              <button
+                type="button"
+                onClick={() => onOpenAdvancePayment()}
+                className="h-10 px-3.5 bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <CalendarPlus className="w-4 h-4 shrink-0" />
+                <span>دفع مقدم لأشهر مقبلة</span>
+              </button>
+            )}
             {canRecordPayments && !isPersonalScopeOnly && members.length > 0 && (
               <button
                 type="button"
@@ -806,6 +820,11 @@ export const RamadanFundView: React.FC<RamadanFundViewProps> = ({
                   });
                   const hasPhone = sanitizePhoneForWhatsApp(entry.member.phone).length >= 7;
                   const personalWaUrl = getWhatsAppUrl(personalMsg, entry.member.phone);
+                  const advanceSummary = getAdvancePaymentSummary(
+                    entry.member.id,
+                    selectedMonth,
+                    ramadanPayments
+                  );
 
                   return (
                     <tr key={entry.member.id} className="hover:bg-slate-50/70 transition-colors">
@@ -813,6 +832,11 @@ export const RamadanFundView: React.FC<RamadanFundViewProps> = ({
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-semibold text-slate-900">{entry.member.name}</span>
                           <ManagementRoleBadge role={memberRoleMap[entry.member.id]} />
+                          {advanceSummary.latestPaidMonth && (
+                            <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 no-print">
+                              مدفوع مقدماً حتى {formatMonthArabic(advanceSummary.latestPaidMonth)}
+                            </span>
+                          )}
                         </div>
                         <div className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-2">
                           {entry.member.relation && <span>{entry.member.relation}</span>}
@@ -880,6 +904,18 @@ export const RamadanFundView: React.FC<RamadanFundViewProps> = ({
                                   ? 'جارٍ التسجيل...'
                                   : `دفع (${formatAmount(entry.expectedAmount, fund.currency)})`}
                               </span>
+                            </button>
+                          )}
+
+                          {canRecordPayments && onOpenAdvancePayment && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenAdvancePayment(entry.member.id)}
+                              title="تسجيل دفع مقدم لأشهر مقبلة"
+                              className="h-9 px-2.5 bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-900 text-xs font-semibold rounded-lg inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+                            >
+                              <CalendarPlus className="w-3.5 h-3.5 text-teal-700" />
+                              <span>مقدم</span>
                             </button>
                           )}
 
@@ -966,6 +1002,11 @@ export const RamadanFundView: React.FC<RamadanFundViewProps> = ({
                 currency: fund.currency,
               });
               const personalWaUrl = getWhatsAppUrl(personalMsg, entry.member.phone);
+              const advanceSummary = getAdvancePaymentSummary(
+                entry.member.id,
+                selectedMonth,
+                ramadanPayments
+              );
 
               return (
                 <div key={entry.member.id} className="p-4 space-y-3">
@@ -989,6 +1030,13 @@ export const RamadanFundView: React.FC<RamadanFundViewProps> = ({
                       )}
                       {entry.note && (
                         <p className="text-xs text-slate-500 mt-0.5">{entry.note}</p>
+                      )}
+                      {advanceSummary.latestPaidMonth && (
+                        <div className="mt-1">
+                          <span className="inline-block text-[11px] font-semibold px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800">
+                            مدفوع مقدماً حتى {formatMonthArabic(advanceSummary.latestPaidMonth)}
+                          </span>
+                        </div>
                       )}
                     </div>
 
@@ -1044,7 +1092,7 @@ export const RamadanFundView: React.FC<RamadanFundViewProps> = ({
                           type="button"
                           disabled={isBusy}
                           onClick={() => void handleQuickPay(entry)}
-                          className="flex-1 min-w-[140px] min-h-[42px] px-3 bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white text-xs font-semibold rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                          className="flex-1 min-w-[130px] min-h-[42px] px-3 bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white text-xs font-semibold rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
                         >
                           <Check className="w-4 h-4 shrink-0" />
                           <span>
@@ -1055,11 +1103,22 @@ export const RamadanFundView: React.FC<RamadanFundViewProps> = ({
                         </button>
                       )}
 
+                      {canRecordPayments && onOpenAdvancePayment && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenAdvancePayment(entry.member.id)}
+                          className="flex-1 min-w-[105px] min-h-[42px] px-3 bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-900 text-xs font-semibold rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                        >
+                          <CalendarPlus className="w-4 h-4 shrink-0 text-teal-700" />
+                          <span>دفع مقدم</span>
+                        </button>
+                      )}
+
                       {canRecordPayments && (
                         <button
                           type="button"
                           onClick={() => openEditor(entry)}
-                          className="flex-1 min-w-[96px] min-h-[42px] px-3 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-medium rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                          className="flex-1 min-w-[96px] min-h-[42px] px-3 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-medium rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                         >
                           <Edit3 className="w-3.5 h-3.5 shrink-0" />
                           <span>تعديل</span>
@@ -1409,6 +1468,26 @@ export const RamadanFundView: React.FC<RamadanFundViewProps> = ({
               {editError && (
                 <div className="bg-red-50 border border-red-200 text-red-800 text-xs rounded-xl p-3">
                   {editError}
+                </div>
+              )}
+
+              {onOpenAdvancePayment && (
+                <div className="bg-teal-50/80 border border-teal-200 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <span className="text-xs text-teal-950">
+                    هل يرغب المشترك في السداد مقدماً لعدة أشهر مقبلة؟
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const targetId = editingEntry.member.id;
+                      setEditingEntry(null);
+                      onOpenAdvancePayment(targetId);
+                    }}
+                    className="h-8 px-3 bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <CalendarPlus className="w-3.5 h-3.5 shrink-0" />
+                    <span>دفع مقدم لأشهر مقبلة</span>
+                  </button>
                 </div>
               )}
 

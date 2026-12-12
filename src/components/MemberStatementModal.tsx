@@ -6,6 +6,7 @@ import {
   formatAmount,
   formatMonthArabic,
   formatShortDateArabic,
+  getAdvancePaymentSummary,
   getCurrentMonthKey,
   getMonthsBetween,
   getStatusLabelArabic,
@@ -69,6 +70,13 @@ export const MemberStatementModal: React.FC<MemberStatementModalProps> = ({
       .filter((m) => isMemberApplicableForMonth(member, m, paymentByMonth.get(m)))
       .map((m) => resolveMemberMonthEntry(member, m, paymentByMonth.get(m)));
   }, [member, fromMonth, toMonth, paymentByMonth]);
+
+  const advanceSummary = useMemo(() => {
+    if (!member) {
+      return { latestPaidMonth: null, futurePaidMonthsCount: 0, futurePartialMonthsCount: 0 };
+    }
+    return getAdvancePaymentSummary(member.id, currentMonth, payments);
+  }, [member, currentMonth, payments]);
 
   if (!member) return null;
 
@@ -181,12 +189,28 @@ export const MemberStatementModal: React.FC<MemberStatementModalProps> = ({
                 type="button"
                 onClick={() => {
                   setFromMonth(member.startMonth);
-                  setToMonth(currentMonth);
+                  setToMonth(
+                    advanceSummary.latestPaidMonth && advanceSummary.latestPaidMonth > currentMonth
+                      ? advanceSummary.latestPaidMonth
+                      : currentMonth
+                  );
                 }}
                 className="px-3 py-1.5 text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg transition-colors cursor-pointer"
               >
                 منذ البداية
               </button>
+              {advanceSummary.latestPaidMonth && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFromMonth(currentMonth);
+                    setToMonth(advanceSummary.latestPaidMonth || currentMonth);
+                  }}
+                  className="px-3 py-1.5 text-xs font-semibold bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 rounded-lg transition-colors cursor-pointer"
+                >
+                  الأشهر المدفوعة مقدماً (حتى {formatMonthArabic(advanceSummary.latestPaidMonth)})
+                </button>
+              )}
             </div>
 
             <div className="grid grid-cols-2 gap-3">
@@ -260,7 +284,14 @@ export const MemberStatementModal: React.FC<MemberStatementModalProps> = ({
                   {entries.map((e) => (
                     <tr key={e.monthKey} className="hover:bg-slate-50/70">
                       <td className="px-4 py-3 text-slate-900 font-medium">
-                        <div>{formatMonthArabic(e.monthKey)}</div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span>{formatMonthArabic(e.monthKey)}</span>
+                          {e.monthKey > currentMonth && e.paidAmount > 0 && (
+                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800">
+                              مدفوع مقدماً
+                            </span>
+                          )}
+                        </div>
                         {(e.paidDate || e.note) && (
                           <div className="text-xs text-slate-500 font-normal mt-0.5">
                             {[e.paidDate ? formatShortDateArabic(e.paidDate) : '', e.note]
