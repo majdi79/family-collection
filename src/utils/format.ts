@@ -437,3 +437,61 @@ export function getAdvancePaymentSummary(
   return { latestPaidMonth, futurePaidMonthsCount, futurePartialMonthsCount };
 }
 
+const COMPOUND_FIRST_PREFIXES = new Set([
+  'عبد',
+  'أبو',
+  'ابو',
+  'أبي',
+  'ابي',
+  'أم',
+  'ام',
+  'سيد',
+  'السيد',
+  'الحاج',
+  'حاج',
+  'الشيخ',
+  'شيخ',
+]);
+
+const COMPOUND_LAST_PREFIXES = new Set(['آل', 'ال', 'بن', 'بنت', 'ابن']);
+
+/**
+ * Extracts the subscriber's first and last name while keeping Arabic compound
+ * name parts intact (e.g., "عبد الله محمد الجمري" -> "عبد الله الجمري").
+ */
+export function extractFirstAndLastName(rawFullName: string): string {
+  const cleaned = (rawFullName || '').trim().replace(/\s+/g, ' ');
+  if (!cleaned) return '';
+
+  const tokens = cleaned.split(' ');
+  if (tokens.length <= 2) return cleaned;
+
+  const grouped: string[] = [];
+  let i = 0;
+  while (i < tokens.length) {
+    const current = tokens[i];
+    if (COMPOUND_FIRST_PREFIXES.has(current) && i + 1 < tokens.length) {
+      grouped.push(`${current} ${tokens[i + 1]}`);
+      i += 2;
+    } else {
+      grouped.push(current);
+      i += 1;
+    }
+  }
+
+  if (
+    grouped.length >= 3 &&
+    COMPOUND_LAST_PREFIXES.has(grouped[grouped.length - 2])
+  ) {
+    const familyPart = `${grouped[grouped.length - 2]} ${grouped[grouped.length - 1]}`;
+    grouped.splice(grouped.length - 2, 2, familyPart);
+  }
+
+  if (grouped.length <= 2) {
+    return grouped.join(' ');
+  }
+
+  return `${grouped[0]} ${grouped[grouped.length - 1]}`;
+}
+
+

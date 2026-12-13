@@ -20,8 +20,10 @@ import {
   ShieldAlert,
   ShieldCheck,
   Smartphone,
+  User as UserIcon,
   UserPlus,
   Users,
+  X,
 } from 'lucide-react';
 import { LedgerView } from './components/LedgerView';
 
@@ -130,6 +132,7 @@ import {
 } from './types';
 import {
   checkStrongPassword,
+  extractFirstAndLastName,
   getCurrentMonthKey,
   getTodayIsoDate,
   isMemberApplicableForMonth,
@@ -261,8 +264,14 @@ export default function App() {
     selectedSubmissionId: null,
   });
 
-  // Toast feedback
+  // Toast feedback & floating entry welcome greeting
   const [toast, setToast] = useState<string | null>(null);
+  const [floatingWelcome, setFloatingWelcome] = useState<{
+    id: number;
+    name: string;
+    visible: boolean;
+  } | null>(null);
+  const welcomeShownForUserRef = useRef<string | null>(null);
   const reloadTimerRef = useRef<number | null>(null);
   const initialSupervisorTabSetForRef = useRef<string | null>(null);
 
@@ -331,6 +340,8 @@ export default function App() {
         setForcedConfirmPassword('');
         setForcedPasswordError(null);
         initialSupervisorTabSetForRef.current = null;
+        welcomeShownForUserRef.current = null;
+        setFloatingWelcome(null);
         setDataLoading(false);
       }
       setUser(nextUser);
@@ -716,6 +727,85 @@ export default function App() {
       return resolved.remainingAmount > 0 ? count + 1 : count;
     }, 0);
   }, [scopedMembers, scopedPayments, selectedMonth]);
+
+  // Resolve current subscriber's full name and first+last name
+  const subscriberFullName = useMemo(() => {
+    if (!user) return '';
+    const fromLinkedMember = ownLinkedMember?.name?.trim() || '';
+    if (fromLinkedMember) return fromLinkedMember;
+    const fromProfile = profile?.fullName?.trim() || '';
+    if (fromProfile) return fromProfile;
+    const metaName =
+      typeof user.user_metadata?.full_name === 'string'
+        ? user.user_metadata.full_name.trim()
+        : '';
+    if (metaName) return metaName;
+    return extractDisplayUsername(user, profile);
+  }, [user, ownLinkedMember, profile]);
+
+  const subscriberFirstAndLastName = useMemo(
+    () => extractFirstAndLastName(subscriberFullName),
+    [subscriberFullName]
+  );
+
+  // Trigger floating welcome phrase (مرحبا + first & last name) upon entering the workspace
+  useEffect(() => {
+    if (
+      !authReady ||
+      !user ||
+      passwordRecoveryMode ||
+      !mfaChecked ||
+      mfaRequired ||
+      dataLoading ||
+      !profile ||
+      profile.accountStatus !== 'approved' ||
+      !profile.isActive ||
+      profile.mustChangePassword
+    ) {
+      return;
+    }
+    if (welcomeShownForUserRef.current === user.id) return;
+    const greetingName = subscriberFirstAndLastName || subscriberFullName;
+    if (!greetingName) return;
+
+    welcomeShownForUserRef.current = user.id;
+    setFloatingWelcome({
+      id: Date.now(),
+      name: greetingName,
+      visible: false,
+    });
+  }, [
+    authReady,
+    user,
+    passwordRecoveryMode,
+    mfaChecked,
+    mfaRequired,
+    dataLoading,
+    profile,
+    subscriberFirstAndLastName,
+    subscriberFullName,
+  ]);
+
+  // Animate floating welcome entrance & automatic fade-out
+  useEffect(() => {
+    if (!floatingWelcome?.id) return;
+
+    const enterFrame = window.requestAnimationFrame(() => {
+      setFloatingWelcome((prev) => (prev ? { ...prev, visible: true } : null));
+    });
+    const hideTimer = window.setTimeout(() => {
+      setFloatingWelcome((prev) => (prev ? { ...prev, visible: false } : null));
+    }, 4500);
+    const removeTimer = window.setTimeout(() => {
+      setFloatingWelcome(null);
+    }, 4850);
+
+    return () => {
+      window.cancelAnimationFrame(enterFrame);
+      window.clearTimeout(hideTimer);
+      window.clearTimeout(removeTimer);
+    };
+  }, [floatingWelcome?.id]);
 
   const handleVerifyMfaChallenge = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1567,7 +1657,15 @@ export default function App() {
 
           <div className="px-3.5 pt-2 pb-1 flex items-center justify-between gap-2">
             <div className="min-w-0">
-              <div className="text-xs font-mono text-slate-700 truncate" dir="ltr">
+              {subscriberFullName && (
+                <div
+                  className="text-xs font-bold text-slate-900 truncate"
+                  title={subscriberFullName}
+                >
+                  {subscriberFullName}
+                </div>
+              )}
+              <div className="text-[11px] font-mono text-slate-500 truncate" dir="ltr">
                 {displayUsername}
               </div>
               {profile && (
@@ -1591,31 +1689,60 @@ export default function App() {
 
       {/* Main Content Shell */}
       <div className="flex-1 flex flex-col min-w-0 lg:pr-64 print:pr-0">
-        <header className="sticky top-0 z-20 bg-white/95 backdrop-blur-md border-b border-slate-200 h-[52px] lg:h-16 no-print">
-          <div className="max-w-6xl mx-auto h-full px-4 lg:px-8 flex items-center justify-between gap-4">
-            <div className="min-w-0 flex items-center gap-2">
+        <header className="sticky top-0 z-20 bg-white/95 backdrop-blur-md border-b border-slate-200 h-14 lg:h-16 no-print">
+          <div className="max-w-6xl mx-auto h-full px-4 lg:px-8 flex items-center justify-between gap-3 lg:gap-4">
+            <div className="min-w-0 flex items-center gap-2.5">
               <img
                 src="/logo.png"
                 alt="شعار صندوق العائلة"
                 className="w-8 h-8 rounded-lg object-contain shrink-0 lg:hidden"
               />
-              <h1 className="text-base lg:text-lg font-bold font-display text-slate-900 truncate">
-                <span className="lg:hidden">{activeFund.fundName}</span>
-                <span className="hidden lg:inline">{getTabMeta(effectiveTab).title}</span>
-              </h1>
+              <div className="min-w-0 flex flex-col justify-center">
+                <h1 className="text-sm lg:text-lg font-bold font-display text-slate-900 truncate leading-tight">
+                  <span className="lg:hidden">{activeFund.fundName}</span>
+                  <span className="hidden lg:inline">{getTabMeta(effectiveTab).title}</span>
+                </h1>
+                {subscriberFullName && (
+                  <div
+                    className="lg:hidden flex items-center gap-1 text-xs font-semibold text-teal-800 truncate leading-tight mt-0.5"
+                    title={subscriberFullName}
+                  >
+                    <UserIcon className="w-3 h-3 text-teal-700 shrink-0" />
+                    <span className="truncate">{subscriberFullName}</span>
+                  </div>
+                )}
+              </div>
             </div>
 
-            <div className="hidden lg:flex items-center gap-2 text-xs text-slate-500 whitespace-nowrap">
+            <div className="hidden lg:flex items-center gap-2.5 text-xs text-slate-500 whitespace-nowrap min-w-0">
+              {subscriberFullName && (
+                <>
+                  <span
+                    className="inline-flex items-center gap-1.5 text-sm font-bold text-slate-900 max-w-[280px]"
+                    title={subscriberFullName}
+                  >
+                    <UserIcon className="w-4 h-4 text-teal-700 shrink-0" />
+                    <span className="truncate">{subscriberFullName}</span>
+                  </span>
+                  <span aria-hidden="true" className="text-slate-300">
+                    ·
+                  </span>
+                </>
+              )}
               {!permissions.isPersonalScopeOnly && (
                 <>
                   <span>{scopedMembers.filter((m) => m.isActive).length} فرد نشط</span>
-                  <span aria-hidden="true">·</span>
+                  <span aria-hidden="true" className="text-slate-300">
+                    ·
+                  </span>
                 </>
               )}
               <span>{FIXED_CURRENCY_LABEL}</span>
               {profile && (
                 <>
-                  <span aria-hidden="true">·</span>
+                  <span aria-hidden="true" className="text-slate-300">
+                    ·
+                  </span>
                   <span className="inline-flex items-center gap-1 text-teal-800 font-medium">
                     <ShieldCheck className="w-3.5 h-3.5" />
                     <span>{formatRoleDisplayLabel(profile.role, profile.supervisorScope)}</span>
@@ -2258,6 +2385,34 @@ export default function App() {
           />
         )}
       </Suspense>
+
+      {floatingWelcome && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed top-16 lg:top-20 inset-x-0 z-50 flex justify-center px-4 pointer-events-none no-print"
+        >
+          <div
+            className={`pointer-events-auto max-w-md bg-teal-900 text-white border border-teal-800 shadow-xl rounded-xl px-5 py-3 flex items-center gap-3 transition-all duration-300 ease-out motion-reduce:transition-none ${
+              floatingWelcome.visible
+                ? 'opacity-100 translate-y-0 scale-100'
+                : 'opacity-0 -translate-y-3 scale-95'
+            }`}
+          >
+            <span className="text-sm sm:text-base font-bold font-display tracking-tight">
+              مرحبا، {floatingWelcome.name}
+            </span>
+            <button
+              type="button"
+              onClick={() => setFloatingWelcome(null)}
+              aria-label="إغلاق رسالة الترحيب"
+              className="p-1 -ml-1 text-teal-200 hover:text-white rounded-lg transition-colors cursor-pointer shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {toast && (
         <div
