@@ -1866,6 +1866,7 @@ export default function App() {
               canManageMembers={permissions.canManageMembers}
               canRecordPayments={permissions.canRecordPayments}
               canSendReminders={permissions.canSendReminders}
+              isPersonalScopeOnly={permissions.isPersonalScopeOnly}
               memberRoleMap={memberRoleMap}
               onChangeMonth={setSelectedMonth}
               onQuickMarkPaid={handleQuickMarkPaid}

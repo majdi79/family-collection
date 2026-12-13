@@ -63,6 +63,7 @@ interface LedgerViewProps {
   canManageMembers: boolean;
   canRecordPayments: boolean;
   canSendReminders: boolean;
+  isPersonalScopeOnly?: boolean;
   ownMemberId?: string | null;
   receiptSubmissions?: PaymentReceiptSubmission[];
   memberRoleMap?: Record<string, ManagementRoleKey>;
@@ -91,6 +92,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
   canManageMembers,
   canRecordPayments,
   canSendReminders,
+  isPersonalScopeOnly = false,
   ownMemberId = null,
   receiptSubmissions = [],
   memberRoleMap = {},
@@ -134,6 +136,11 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
     });
     return map;
   }, [monthlyReceipts, selectedMonth]);
+
+  const ownMonthReceipt = useMemo(
+    () => (ownMemberId ? monthReceiptByMember.get(ownMemberId) : undefined),
+    [ownMemberId, monthReceiptByMember]
+  );
 
   const monthEntries = useMemo(() => {
     return members
@@ -300,6 +307,53 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
           />
         </div>
       </div>
+
+      {/* Compact Own Receipt Status Notice in Personal Scope (only when a receipt exists for this month) */}
+      {isPersonalScopeOnly && ownMonthReceipt && (
+        <div
+          className={`rounded-xl px-4 py-3 border flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm no-print ${
+            ownMonthReceipt.status === 'pending'
+              ? 'bg-amber-50 border-amber-300 text-amber-950'
+              : ownMonthReceipt.status === 'approved'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                : 'bg-red-50 border-red-200 text-red-950'
+          }`}
+        >
+          <div className="flex items-start sm:items-center gap-2">
+            {ownMonthReceipt.status === 'pending' && (
+              <Clock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5 sm:mt-0" />
+            )}
+            {ownMonthReceipt.status === 'approved' && (
+              <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5 sm:mt-0" />
+            )}
+            {ownMonthReceipt.status === 'rejected' && (
+              <XCircle className="w-4 h-4 text-red-700 shrink-0 mt-0.5 sm:mt-0" />
+            )}
+            <div className="space-y-0.5">
+              <div className="font-semibold">
+                {ownMonthReceipt.status === 'pending'
+                  ? 'تم رفع رصيد الدفع لهذا الشهر وهو بانتظار موافقة المشرف.'
+                  : ownMonthReceipt.status === 'approved'
+                    ? 'تمت الموافقة على رصيد الدفع لهذا الشهر واعتماده.'
+                    : 'تم رفض رصيد الدفع المرفوع لهذا الشهر.'}
+              </div>
+              {ownMonthReceipt.status === 'rejected' && ownMonthReceipt.reviewNote && (
+                <div className="text-xs text-red-800">سبب الرفض: {ownMonthReceipt.reviewNote}</div>
+              )}
+            </div>
+          </div>
+          {ownMonthReceipt.status === 'rejected' && onOpenUploadReceipt && (
+            <button
+              type="button"
+              onClick={() => onOpenUploadReceipt(selectedMonth)}
+              className="h-9 px-3.5 bg-red-700 hover:bg-red-800 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>إعادة رفع الرصيد</span>
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Pending Subscriber Receipts Alert Banner for Supervisors */}
       {canRecordPayments && pendingMonthlyReceiptsCount > 0 && onOpenReviewReceipts && (
@@ -474,7 +528,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
             )}
           </div>
         </div>
-      ) : (
+      ) : !isPersonalScopeOnly ? (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
           {/* Toolbar: Search + Interactive Filter Tabs */}
           <div className="p-4 border-b border-slate-200 flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -966,7 +1020,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
             </>
           )}
         </div>
-      )}
+      ) : null}
     </div>
   );
 };
